@@ -1,0 +1,160 @@
+{
+  "stocks": [
+    {
+      "id": "research_double_x_5222",
+      "name": "Kodak Double-X 5222 · D-96",
+      "stage": "filming",
+      "use": "cine",
+      "type": "negative",
+      "targetPrint": "ilford_multigrade_iv_rc",
+      "monochrome": true,
+      "hasPreviewLUT": false,
+      "pairedFilm": null,
+      "cover": null,
+      "research": true,
+      "researchNotes": [
+        "D-96 gamma .66 tone/spectral study; shoulder and grain uncalibrated.",
+        "D-96 γ0.66 阶调／光谱研究；肩部与颗粒未标定。"
+      ],
+      "sourceURL": "https://www.kodak.com/content/products-brochures/Film/DOUBLEX-Technical-Data-EN.pdf",
+      "createdBy": "Shayt0ny"
+    },
+    {
+      "id": "research_phoenix_200_gen1",
+      "name": "HARMAN Phoenix 200 · Gen 1",
+      "stage": "filming",
+      "use": "still",
+      "type": "negative",
+      "targetPrint": "kodak_portra_endura",
+      "monochrome": false,
+      "hasPreviewLUT": false,
+      "pairedFilm": null,
+      "cover": null,
+      "research": true,
+      "researchNotes": [
+        "First generation. Wedge interpretation, exposure origin and Vision3 dye/base proxy require calibration.",
+        "第一代；楔形光谱解释、曝光原点及借用的 Vision3 染料／片基仍需标定。"
+      ],
+      "sourceURL": "https://www.harmanphoto.co.uk/amfile/file/download/file/1963/product/2143/",
+      "createdBy": "Shayt0ny"
+    },
+    {
+      "id": "research_fujicolor_maxima",
+      "name": "Fujicolor Maxima · spectral study",
+      "stage": "printing",
+      "use": "still",
+      "type": "negative",
+      "targetPrint": "kodak_portra_endura",
+      "monochrome": false,
+      "hasPreviewLUT": false,
+      "pairedFilm": null,
+      "cover": null,
+      "research": true,
+      "researchNotes": [
+        "Measured-chart spectral shapes; Type II H-D proxy. Digital exposure, white and print balance uncalibrated; not a calibrated Maxima emulation.",
+        "光谱形状取自图表，曝光曲线借用 Type II；数字曝光、纸白与印相平衡未标定，并非已标定 Maxima 模拟。"
+      ],
+      "sourceURL": "https://asset.fujifilm.com/www/co/files/2020-02/3c52ca90ea2aa254be14e75e06544dfd/Fujicolor_Crystal_Archive_Professional_Paper_Maxima_0419.pdf",
+      "createdBy": "Shayt0ny"
+    },
+    {
+      "id": "research_instax_mini",
+      "name": "Instax mini · historical validation",
+      "stage": "filming",
+      "use": "still",
+      "type": "positive",
+      "targetPrint": "kodak_portra_endura",
+      "monochrome": false,
+      "hasPreviewLUT": false,
+      "pairedFilm": null,
+      "cover": null,
+      "research": true,
+      "researchNotes": [
+        "Historical effective reflection-density prototype; not current film or chemical diffusion simulation. Spectral cross-talk/base are approximate.",
+        "历史材料有效反射密度验证，并非现售配方或药剂扩散模拟；染料串扰／纸白近似。"
+      ],
+      "sourceURL": "https://asset.fujifilm.com/www/ph/files/2020-12/5cc03b7f067001e7045d7c6d0f3070df/instax_mini_datasheet.pdf",
+      "createdBy": "Shayt0ny",
+      "instant": true,
+      "formats": []
+    },
+    {
+      "id": "research_polaroid_600_legacy",
+      "name": "Polaroid T-600 · pre-2008 validation",
+      "stage": "filming",
+      "use": "still",
+      "type": "positive",
+      "targetPrint": "kodak_portra_endura",
+      "monochrome": false,
+      "hasPreviewLUT": false,
+      "pairedFilm": null,
+      "cover": null,
+      "research": true,
+      "researchNotes": [
+        "Historical effective reflection-density prototype; not current film or chemical diffusion simulation. Spectral cross-talk/base are approximate. Instax dye shapes are a named proxy, not Polaroid measurements.",
+        "历史材料有效反射密度验证，并非现售配方或药剂扩散模拟；染料串扰／纸白近似。染料形状借用 Instax，并非宝丽来实测。"
+      ],
+      "sourceURL": "https://125px.com/docs/film/polaroid/600plfds.pdf",
+      "createdBy": "Shayt0ny",
+      "instant": true,
+      "formats": []
+    },
+    {
+      "id": "research_ilford_ortho_plus_80",
+      "name": "Ilford Ortho Plus 80 · ID-11 8 min",
+      "stage": "filming",
+      "use": "still",
+      "type": "negative",
+      "targetPrint": "ilford_multigrade_iv_rc",
+      "monochrome": true,
+      "hasPreviewLUT": false,
+      "pairedFilm": null,
+      "cover": null,
+      "research": true,
+      "researchNotes": [
+        "ID-11 stock, 20 C, 8 min (G .62). Relative wedge axis/source correction assumed; no red sensitivity. Grain, shoulder and base spectrum uncalibrated.",
+        "ID-11 原液 20℃ 8 分钟（G0.62）；楔形光谱轴与光源解释为假设，无红光感应。颗粒、肩部及片基光谱未标定。"
+      ],
+      "sourceURL": "https://www.ilfordphoto.com/amfile/file/download/file/1948/product/1650/",
+      "createdBy": "Shayt0ny"
+    },
+    {
+      "id": "research_fujifilm_velvia_50",
+      "name": "Fujichrome Velvia 50 · E-6",
+      "stage": "filming",
+      "use": "still",
+      "type": "positive",
+      "targetPrint": "kodak_portra_endura",
+      "monochrome": false,
+      "hasPreviewLUT": false,
+      "pairedFilm": null,
+      "cover": null,
+      "research": true,
+      "researchNotes": [
+        "RVP50 E-6/CR-56 chart readings, independent of Velvia 100. Status-A to dye demixing is narrow-band approximate; neutral base, unmeasured spectral tails and grain remain assumptions.",
+        "RVP50 E-6／CR-56 独立图表读数，非 Velvia100 改名；Status A 到染料解混为窄带近似，中性片基、光谱尾部及颗粒仍是假设。"
+      ],
+      "sourceURL": "https://asset.fujifilm.com/www/us/files/2020-03/742f83fe2440fce58fbcc08f7370a7e6/AF3-0221E2Velvia50PIB.pdf",
+      "createdBy": "Shayt0ny"
+    },
+    {
+      "id": "research_ilford_delta_3200",
+      "name": "Ilford Delta 3200 · DD-X 9 min",
+      "stage": "filming",
+      "use": "still",
+      "type": "negative",
+      "targetPrint": "ilford_multigrade_iv_rc",
+      "monochrome": true,
+      "hasPreviewLUT": false,
+      "pairedFilm": null,
+      "cover": null,
+      "research": true,
+      "researchNotes": [
+        "DD-X 1+4, 20 C, plotted 9 min curve; not the recommended 9.5 min EI-3200 process. ISO 1000 differs from EI 3200. Wedge, grain and base spectrum uncalibrated.",
+        "DD-X 1+4、20℃ 图示 9 分钟曲线，非 EI3200 推荐的 9.5 分钟工艺；ISO1000 与 EI3200 不同。楔形光谱、颗粒及片基光谱未标定。"
+      ],
+      "sourceURL": "https://ilford.co.jp/photo/wp-content/uploads/2023/02/TDS_DELTA3200.pdf",
+      "createdBy": "Shayt0ny"
+    }
+  ]
+}

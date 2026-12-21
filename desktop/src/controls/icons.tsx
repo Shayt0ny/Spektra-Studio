@@ -61,6 +61,15 @@ export const ZoomOut = ({ size, ...p }: P) => (
     <path d="M10.3 10.3l4 4M4.6 6.8h4.4" />
   </svg>
 );
+export const Presets = ({ size, ...p }: P) => (
+  <svg {...base(size, p)}><path d="M2 4h12M2 8h12M2 12h12" /><circle cx="5" cy="4" r="1.5" fill="var(--card)" /><circle cx="11" cy="8" r="1.5" fill="var(--card)" /><circle cx="6.5" cy="12" r="1.5" fill="var(--card)" /></svg>
+);
+export const PairFrames = ({ size, ...p }: P) => (
+  <svg {...base(size, p)}><rect x="1.5" y="3" width="5.5" height="10" rx="1" /><rect x="9" y="3" width="5.5" height="10" rx="1" /></svg>
+);
+export const FocusFrame = ({ size, ...p }: P) => (
+  <svg {...base(size, p)}><path d="M1.5 6V2h4M10.5 2h4v4M14.5 10v4h-4M5.5 14h-4v-4" /><rect x="5" y="5" width="6" height="6" rx=".5" /></svg>
+);
 export const ZoomIn = ({ size, ...p }: P) => (
   <svg {...base(size, p)}>
     <circle cx="6.8" cy="6.8" r="4.8" />
@@ -121,4 +130,28 @@ export const FlipV = ({ size, ...p }: P) => (
   <svg {...base(size ?? 13, p)}>
     <path d="M1 8h14M3 6L13 1.5V6zM3 10l10 4.5V10z" />
   </svg>
+);
+
+export const FilmGate = ({ size, ...p }: P) => (
+  <svg {...base(size ?? 20, p)}>
+    <rect x="1.2" y="2" width="13.6" height="12" rx="1.6" />
+    <path d="M1.5 5h13m-13 6h13M5 2v3m3-3v3m3-3v3M5 11v3m3-3v3m3-3v3" />
+  </svg>
+);
+export const Undo = ({ size, ...p }: P) => (
+  <svg {...base(size, p)}><path d="M5.5 2 2 5.5 5.5 9M2 5.5h8a4 4 0 0 1 0 8H6" /></svg>
+);
+export const Redo = ({ size, ...p }: P) => (
+  <svg {...base(size, p)}><path d="m10.5 2 3.5 3.5L10.5 9m3.5-3.5H6a4 4 0 0 0 0 8h4" /></svg>
+);
+export const History = ({ size, ...p }: P) => (
+  <svg {...base(size, p)}><path d="M1.5 2v4h4M2 6a6.2 6.2 0 1 1 .5 5M8 4.5V8l2.5 1.5" /></svg>
+);
+export const Adjust = ({ size, ...p }: P) => (
+  <svg {...base(size, p)}><path d="M1.5 4.5h3m3 0h7m-13 7h7m3 0h3" />
+    <circle cx="6" cy="4.5" r="1.6" /><circle cx="10" cy="11.5" r="1.6" /></svg>
+);
+export const Gear = ({ size, ...p }: P) => (
+  <svg {...base(size, p)}><path d="m6.5 1-.4 1.9-1.4.8-1.9-.5-1.5 2.6 1.4 1.4v1.6l-1.4 1.4 1.5 2.6 1.9-.5 1.4.8.4 1.9h3l.4-1.9 1.4-.8 1.9.5 1.5-2.6-1.4-1.4V7.2l1.4-1.4-1.5-2.6-1.9.5-1.4-.8L9.5 1Z" />
+    <circle cx="8" cy="8" r="2.25" /></svg>
 );

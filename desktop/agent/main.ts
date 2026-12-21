@@ -20,7 +20,7 @@ async function main(){
     if(command==='mcp'){
       ws=new Workspace();const lines=createInterface({input:process.stdin,crlfDelay:Infinity});
       for await(const line of lines){if(!line.trim())continue;let response;
-        if(line.length>2*1024*1024){response={jsonrpc:'2.0',id:null,error:{code:-32600,message:'Request exceeds2MiB'}}}
+        if(line.length>32*1024*1024){response={jsonrpc:'2.0',id:null,error:{code:-32600,message:'Request exceeds32MiB'}}}
         else try{const message=JSON.parse(line);response=await mcp(message,(name,args)=>ws!.call(name,args),async(r:Result)=>{
           try{const content:unknown[]=[{type:'text',text:JSON.stringify(r.body)}];if(r.preview){const b=await readFile(r.preview);if(b.length>32*1024*1024)throw new Error('Preview exceeds32MiB');content.push({type:'image',mimeType:'image/jpeg',data:b.toString('base64')})}return content}finally{await removeTemporary(r)}})}catch{response={jsonrpc:'2.0',id:null,error:{code:-32700,message:'Parse error'}}}
         if(response)process.stdout.write(JSON.stringify(response)+'\n');

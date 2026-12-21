@@ -47,6 +47,14 @@ struct RawSourceSizes {
     double pixel_aspect = 1.0;
 };
 
+// Calibration for temperature/tint and neutral picking only. LibRaw still
+// owns the camera-to-output transform, including any file-provided profile.
+struct WhiteBalanceCalibration {
+    using Matrix = std::array<double, 9>;  // row-major XYZ -> camera
+    Matrix first{}, second{};
+    double first_kelvin = 0, second_kelvin = 0;  // zero second = single matrix
+};
+
 struct RawMetadata {
     std::string libraw_version;
     std::uint32_t libraw_capabilities = 0;
@@ -72,8 +80,7 @@ struct RawMetadata {
     // Row-major 3 x 4 camera-to-linear-sRGB matrix used by LibRaw.
     std::array<float, 12> rgb_cam{};
     int colour_channels = 0;
-    // XYZ -> camera, the same D65 calibration used for host Kelvin/tint.
-    std::array<float, 9> camera_from_xyz{};
+    WhiteBalanceCalibration wb_calibration;
     // The matrix is LibRaw's actual camera-to-
     // ProPhoto matrix, captured at its float conversion boundary. The scale
     // restores the min-WB exposure convention after max-WB normalisation

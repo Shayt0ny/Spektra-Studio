@@ -26,7 +26,8 @@ const executable = process.platform === 'win32' ? 'spektralab-host.exe' : 'spekt
 const enabled = !!dir && !!raw;
 
 function hostConn(d: string) {
-  const p = spawn(join(d, executable), ['--resources', join(d, 'engine')], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const resources=process.env.SPEKTRALAB_TEST_RESOURCES??[join(d,'engine'),join(d,'host','engine')].find(existsSync)??join(d,'engine');
+  const p = spawn(join(d, executable), ['--resources', resources], { stdio: ['pipe', 'pipe', 'inherit'] });
   const dec = new FrameDecoder();
   const waiting = new Map<number, (r: { header: Record<string, unknown>; payload: Uint8Array }) => void>();
   p.stdout!.on('data', (c: Buffer) => {

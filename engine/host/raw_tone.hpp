@@ -54,7 +54,7 @@ struct RawTone {
         const char* keys[]={"exposure","contrast","highlights","shadows","whites","blacks"};double* values[]={&exposure,&contrast,&highlights,&shadows,&whites,&blacks};
         for(size_t i=0;i<6;i++){const auto& v=j.at(keys[i]);if(v.is_null())continue;double n=v.as_double(),limit=i==0?5:100;if(!v.is_number()||!std::isfinite(n)||std::abs(n)>limit)throw std::runtime_error("RAW tone: invalid control value");*values[i]=n;active|=n!=0;}
         for(const auto& c:curves)active|=c.active;
-        active|=color.balance_active||color.hsl_active;
+        active|=color.balance_active||color.hsl_active||color.saturation!=0||color.vibrance!=0;
     }
     void apply(FloatImage& image) const {
         if(!active)return;
@@ -63,10 +63,15 @@ struct RawTone {
         for(size_t i=0;i<image.rgb.size();i+=3){
             double c[3]={image.rgb[i]*gain,image.rgb[i+1]*gain,image.rgb[i+2]*gain};
             double y=.28804*c[0]+.711874*c[1]+.000086*c[2];
-            if(y>1e-12 && (contrast!=0||highlights!=0||shadows!=0||whites!=0||blacks!=0||curves[1].active)){double ev=std::log2(y/.18),s=1/(1+std::exp(ev+2)),h=1/(1+std::exp(-(ev-1)));
-                double delta=contrast/100*.3*std::clamp(ev,-8.,8.)+shadows/100*1.5*s+highlights/100*1.5*h+
-                    whites/100*2*std::clamp(ev/4,0.,1.)+blacks/100*2*std::clamp(-ev/6,0.,1.);
-                double target=curves[1].linear(y*std::exp2(delta)),ratio=target/y;for(double& v:c)v*=ratio;
+            if(y>1e-12 && (contrast!=0||highlights!=0||shadows!=0||whites!=0||blacks!=0||curves[1].active)){
+                // Compose individually monotone maps. Adding all their deltas
+                // from the same input could make the total slope negative.
+                const double original_ev=std::log2(y/.18);
+                double ev=original_ev+contrast/100*.3*std::clamp(original_ev,-8.,8.);
+                const double s=1/(1+std::exp(ev+2)),h=1/(1+std::exp(-(ev-1)));
+                ev+=shadows/100*1.5*s+highlights/100*1.5*h;
+                ev+=whites/100*2*std::clamp(ev/4,0.,1.)+blacks/100*2*std::clamp(-ev/6,0.,1.);
+                double target=curves[1].linear(.18*std::exp2(ev)),ratio=target/y;for(double& v:c)v*=ratio;
             }
             std::array<double,3> colored{};for(size_t ch=0;ch<3;ch++)colored[ch]=curves[ch+2].linear(curves[0].linear(c[ch]));
             colored=color.apply(colored);

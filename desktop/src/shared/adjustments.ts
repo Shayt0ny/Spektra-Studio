@@ -11,7 +11,14 @@
 //   white balance → exposure/contrast/brightness → highlights/shadows
 //   → black/white point → saturation → colour balance → curves → vignette
 
+import {decodeWatermarks,watermarkActive,type Watermark} from './watermarks';
 import { clamp } from './params.ts';
+import {decodeLocalMasks,maskCoverage,rasterizeBrush,type LocalMask} from './localMasks.ts';
+import { applyDetail, decodeDetail, detailActive, type ColorDetail } from './colorDetail';
+import { decodeInstantNotes, decodeInstantFraming, decodeInstantOutput, type InstantNotes, type InstantFraming, type InstantOutput } from './instantPaper';
+import { decodeMaterialDetail, type MaterialDetail } from './materialDetail';
+import { castGains, correctCastLinear, decodeCastRemoval, type CastRemoval } from './castRemoval';
+import { applyCreativeLut, creativeLutActive, decodeCreativeLut, type CreativeLut } from './creativeLut';
 
 export interface ColorZone {
   hue: number;
@@ -36,7 +43,16 @@ export type CurveChannel = 'rgb' | 'luma' | 'red' | 'green' | 'blue';
 export const CURVE_CHANNELS: CurveChannel[] = ['rgb', 'luma', 'red', 'green', 'blue'];
 export type CurveSet = Record<CurveChannel, Curve>;
 
-export interface Adjustments {
+export interface Adjustments extends ColorDetail {
+  watermarks?:Watermark[];
+  creativeLut?: CreativeLut;
+  vibrance?: number;
+  castRemoval?: CastRemoval;
+  instantNotes?: InstantNotes;
+  instantFraming?: InstantFraming;
+  instantOutput?: InstantOutput;
+  materialDetail?: MaterialDetail;
+  localMasks?: LocalMask[];
   enabled: boolean;
   temperature: number;
   tint: number;
@@ -91,12 +107,18 @@ export const zoneNeutral = (z: ColorZone) => z.saturation === 0 && z.luminance =
 
 export function isNeutral(a: Adjustments): boolean {
   return (
+    !watermarkActive(a.watermarks) &&
+    !creativeLutActive(a.creativeLut) &&
+    !detailActive(a) &&
+    castGains(a.castRemoval).every(v=>v===1) &&
+    !(a.localMasks?.some(m=>m.enabled&&m.amount>0&&Object.values(m.adjustments).some(v=>v!==0))) &&
     a.temperature === 0 &&
     a.tint === 0 &&
     a.exposure === 0 &&
     a.contrast === 0 &&
     a.brightness === 0 &&
     a.saturation === 0 &&
+    (a.vibrance??0) === 0 &&
     a.highlights === 0 &&
     a.shadows === 0 &&
     a.blackPoint === 0 &&
@@ -201,11 +223,13 @@ export const PROPHOTO_MID_GREY = 0.3857;
 export const SRGB_MID_GREY = 0.4614;
 
 export interface Layer2Uniforms {
+  castGain: [number,number,number];
   wbGain: [number, number, number];
   exposureGain: number;
   contrast: number;
   brightness: number;
   saturation: number;
+  vibrance: number;
   highlights: number;
   shadows: number;
   blackPoint: number;
@@ -238,11 +262,13 @@ export function layer2Uniforms(a: Adjustments, midGrey = SRGB_MID_GREY): Layer2U
   const g = a.tint / 100;
   const cb = a.colorBalance;
   return {
+    castGain: castGains(a.castRemoval),
     wbGain: [1 + 0.18 * t, 1 - 0.12 * g, 1 - 0.18 * t],
     exposureGain: Math.pow(2, a.exposure),
     contrast: a.contrast / 100,
     brightness: a.brightness / 100,
     saturation: 1 + a.saturation / 100,
+    vibrance: (a.vibrance??0)/100,
     highlights: a.highlights / 100,
     shadows: a.shadows / 100,
     blackPoint: a.blackPoint / 100,
@@ -276,15 +302,20 @@ export function layer2Tone(c: [number, number, number], u: Layer2Uniforms): [num
   g *= u.wbGain[1];
   b *= u.wbGain[2];
   if (u.exposureGain !== 1) {
-    r = Math.pow(Math.pow(Math.max(r, 0), 2.2) * u.exposureGain, 1 / 2.2);
-    g = Math.pow(Math.pow(Math.max(g, 0), 2.2) * u.exposureGain, 1 / 2.2);
-    b = Math.pow(Math.pow(Math.max(b, 0), 2.2) * u.exposureGain, 1 / 2.2);
+    const photo=Math.abs(u.midGrey-PROPHOTO_MID_GREY)<.01;
+    const exposure=(v:number)=> {
+      const x=Math.max(v,0),linear=photo?(x<.03125?x/16:x**1.8):(x<=.04045?x/12.92:((x+.055)/1.055)**2.4);
+      const y=linear*u.exposureGain;
+      return photo?(y<1/512?y*16:y**(1/1.8)):(y<=.0031308?12.92*y:1.055*y**(1/2.4)-.055);
+    };
+    r=exposure(r);g=exposure(g);b=exposure(b);
   }
   if (u.contrast !== 0) {
-    const k = 1 + u.contrast * 1.2;
-    r = (r - u.midGrey) * k + u.midGrey;
-    g = (g - u.midGrey) * k + u.midGrey;
-    b = (b - u.midGrey) * k + u.midGrey;
+    const y=luma(r,g,b),k=2**(u.contrast*1.5),m=u.midGrey;
+    if(y>0 && y<1) {
+      const target=y<=m?m*(y/m)**k:1-(1-m)*((1-y)/(1-m))**k;
+      const gain=target/y;r*=gain;g*=gain;b*=gain;
+    }
   }
   if (u.brightness !== 0) {
     const e = 1 / (1 + u.brightness * 0.8);
@@ -292,35 +323,26 @@ export function layer2Tone(c: [number, number, number], u: Layer2Uniforms): [num
     g = Math.pow(Math.max(g, 0), e);
     b = Math.pow(Math.max(b, 0), e);
   }
-  let l = tonePosition(luma(r, g, b), u.midGrey);
-  if (u.shadows !== 0) {
-    let w = 1 - l;
-    w = w * w;
-    r += u.shadows * 0.25 * w * (1 - r);
-    g += u.shadows * 0.25 * w * (1 - g);
-    b += u.shadows * 0.25 * w * (1 - b);
+  let l=luma(r,g,b);
+  if(l>0 && l<1 && (u.shadows!==0||u.highlights!==0)) {
+    const m=u.midGrey,shadow=l<m,z=shadow?l/m:(1-l)/(1-m);
+    const a=shadow?u.shadows:u.highlights;
+    const k=a*(shadow?(a>=0?1.5:.9):(a>=0?.9:1.5));
+    const target=shadow?m*(z+k*z*(1-z)**2):1-(1-m)*(z-k*z*(1-z)**2);
+    const gain=target/l;r*=gain;g*=gain;b*=gain;
   }
-  if (u.highlights !== 0) {
-    const w = l * l;
-    const k = u.highlights * 0.25 * w;
-    if (u.highlights > 0) {
-      r += k * (1 - r);
-      g += k * (1 - g);
-      b += k * (1 - b);
-    } else {
-      r += k * r;
-      g += k * g;
-      b += k * b;
-    }
+  if(u.blackPoint!==0||u.whitePoint!==0) {
+    l=luma(r,g,b);
+    const target=l-u.blackPoint*.2*(1-smoothstep(0,.4,l))+u.whitePoint*.2*smoothstep(.55,1,l);
+    if(l>1e-12){const gain=target/l;r*=gain;g*=gain;b*=gain;}
+    else {r+=target-l;g+=target-l;b+=target-l;}
   }
-  const span = Math.max(1 - u.blackPoint - u.whitePoint, 0.05);
-  r = (r - u.blackPoint) / span;
-  g = (g - u.blackPoint) / span;
-  b = (b - u.blackPoint) / span;
   l = luma(r, g, b);
-  r = l + (r - l) * u.saturation;
-  g = l + (g - l) * u.saturation;
-  b = l + (b - l) * u.saturation;
+  const max=Math.max(r,g,b),min=Math.min(r,g,b),chroma=max>1e-6?sat((max-min)/max):0;
+  const saturation=u.saturation*(1+u.vibrance*.75*(1-chroma)**2);
+  r = l + (r - l) * saturation;
+  g = l + (g - l) * saturation;
+  b = l + (b - l) * saturation;
   const ls = sat(tonePosition(l, u.midGrey));
   const wS = (1 - ls) * (1 - ls);
   const wH = ls * ls;
@@ -376,6 +398,13 @@ export function layer2Pixel(
     g = lookup(tables, g, 3);
     b = lookup(tables, b, 4);
   }
+  if(u.castGain.some(v=>v!==1)) {
+    const photo=Math.abs(u.midGrey-PROPHOTO_MID_GREY)<.01;
+    const decode=(x:number)=>photo?(x<.03125?x/16:x**1.8):(x<=.04045?x/12.92:((x+.055)/1.055)**2.4);
+    const encode=(x:number)=>photo?(x<1/512?x*16:x**(1/1.8)):(x<=.0031308?x*12.92:1.055*x**(1/2.4)-.055);
+    const corrected=correctCastLinear([r,g,b].map(v=>decode(Math.max(0,v))),u.castGain,photo);
+    [r,g,b]=corrected.map(v=>encode(v)) as [number,number,number];
+  }
   if (u.vignetteAmount !== 0) {
     const d = Math.hypot((sx - 0.5) * 2, (sy - 0.5) * 2);
     const fall = smoothstep(u.vignetteMidpoint * 1.2, 1.5, d);
@@ -389,13 +418,38 @@ export function layer2Pixel(
 
 /** The whole layer on an RGBA float buffer (0…1), in place — a print, before geometry. */
 export function applyLayer2(data: Float32Array, width: number, height: number, a: Adjustments, midGrey: number): void {
+  if(a.enabled && creativeLutActive(a.creativeLut)) {
+    applyLayer2(data,width,height,{...a,creativeLut:undefined},midGrey);
+    for(let i=0;i<data.length;i+=4) {
+      const c=applyCreativeLut([data[i]!,data[i+1]!,data[i+2]!],a.creativeLut,Math.abs(midGrey-PROPHOTO_MID_GREY)<.01?'prophoto':'srgb');
+      data[i]=c[0];data[i+1]=c[1];data[i+2]=c[2];
+    }
+    return;
+  }
+  if(a.enabled&&castGains(a.castRemoval).some(v=>v!==1)) {
+    applyLayer2(data,width,height,{...a,castRemoval:undefined},midGrey);
+    const u=layer2Uniforms({...ADJUSTMENTS_DEFAULT,castRemoval:a.castRemoval},midGrey);
+    for(let i=0;i<data.length;i+=4) {
+      const c=layer2Pixel([data[i]!,data[i+1]!,data[i+2]!],u,null,.5,.5);
+      data[i]=c[0];data[i+1]=c[1];data[i+2]=c[2];
+    }
+    return;
+  }
+  if(a.enabled && detailActive(a)) {
+    applyLayer2(data,width,height,{...a,hsl:undefined,texture:undefined,clarity:undefined,localMasks:[]},midGrey);
+    applyDetail(data,width,height,a);
+    if(a.localMasks?.length)applyLayer2(data,width,height,{...ADJUSTMENTS_DEFAULT,localMasks:a.localMasks},midGrey);
+    return;
+  }
   const u = layer2Uniforms(a, midGrey);
   if (!u.enabled) return;
   const tables = u.curvesActive ? curveTables(a.curves) : null;
+  const masks=(a.localMasks??[]).filter(m=>m.enabled&&m.amount>0).map(m=>({m,u:layer2Uniforms({...ADJUSTMENTS_DEFAULT,...m.adjustments},midGrey),r:m.kind==='brush'?rasterizeBrush(m,width/height):undefined}));
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const i = (y * width + x) * 4;
-      const [r, g, b] = layer2Pixel([data[i]!, data[i + 1]!, data[i + 2]!], u, tables, (x + 0.5) / width, (y + 0.5) / height);
+      let [r, g, b] = layer2Pixel([data[i]!, data[i + 1]!, data[i + 2]!], u, tables, (x + 0.5) / width, (y + 0.5) / height);
+      for(const{m,u:mu,r:mr}of masks){const cover=maskCoverage(m,{x:(x+.5)/width,y:(y+.5)/height},mr);if(cover>0){const local=layer2Tone([r,g,b],mu);r+= (sat(local[0])-r)*cover;g+=(sat(local[1])-g)*cover;b+=(sat(local[2])-b)*cover;}}
       data[i] = r;
       data[i + 1] = g;
       data[i + 2] = b;
@@ -432,6 +486,15 @@ export function decodeAdjustments(raw: unknown): Adjustments {
   const cb = obj(o.colorBalance);
   const v = obj(o.vignette);
   return {
+    ...(o.watermarks===undefined?{}:{watermarks:decodeWatermarks(o.watermarks)}),
+    ...(o.creativeLut===undefined?{}:{creativeLut:decodeCreativeLut(o.creativeLut)}),
+    ...(o.castRemoval===undefined?{}:{castRemoval:decodeCastRemoval(o.castRemoval)}),
+    ...(o.localMasks===undefined?{}:{localMasks:decodeLocalMasks(o.localMasks)}),
+    ...(o.instantNotes === undefined ? {} : { instantNotes: decodeInstantNotes(o.instantNotes) }),
+    ...(o.instantFraming === undefined ? {} : { instantFraming: decodeInstantFraming(o.instantFraming) }),
+    ...(o.instantOutput === undefined ? {} : { instantOutput: decodeInstantOutput(o.instantOutput) }),
+    ...(o.materialDetail === undefined ? {} : { materialDetail: decodeMaterialDetail(o.materialDetail) }),
+    ...decodeDetail(o),
     enabled: typeof o.enabled === 'boolean' ? o.enabled : true,
     temperature: num(o.temperature, d.temperature),
     tint: num(o.tint, d.tint),
@@ -439,6 +502,7 @@ export function decodeAdjustments(raw: unknown): Adjustments {
     contrast: num(o.contrast, d.contrast),
     brightness: num(o.brightness, d.brightness),
     saturation: num(o.saturation, d.saturation),
+    ...(o.vibrance===undefined?{}:{vibrance:clamp(num(o.vibrance,0),-100,100)}),
     highlights: num(o.highlights, d.highlights),
     shadows: num(o.shadows, d.shadows),
     blackPoint: num(o.blackPoint, d.blackPoint),

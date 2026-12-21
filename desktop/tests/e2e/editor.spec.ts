@@ -22,6 +22,27 @@ test('the window: two rails, the bar, the canvas, the filmstrip', async ({ page 
   await expect(page.getByTestId('navigator').locator('canvas')).toBeVisible();
 });
 
+test('filmstrip wheel browses horizontally without selecting; clicking still opens a frame', async ({ page }) => {
+  await openRoll(page);
+  const strip = page.locator('.filmstrip-cells');
+  const selected = await state(page, 's.selection');
+  const picked = await state(page, 's.picked');
+  await strip.hover();
+  await page.mouse.wheel(0, 320);
+  await expect.poll(() => strip.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+  expect(await state(page, 's.selection')).toBe(selected);
+  expect(await state(page, 's.picked')).toEqual(picked);
+  await page.mouse.wheel(0, -1000);
+  await expect.poll(() => strip.evaluate((el) => el.scrollLeft)).toBe(0);
+  await page.mouse.wheel(240, 0);
+  await expect.poll(() => strip.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+  expect(await state(page, 's.selection')).toBe(selected);
+  const target = page.locator('.thumb').nth(2);
+  const path = await target.getAttribute('data-path');
+  await target.click();
+  await expect.poll(() => state(page, 's.selection')).toBe(path);
+});
+
 test('reopening one file after restart does not bring the previous roll back', async ({ page }) => {
   await openRoll(page);
   await expect(page.locator('.thumb')).toHaveCount(8);
@@ -39,6 +60,26 @@ test('reopening one file after restart does not bring the previous roll back', a
   await expect(page.locator('.thumb')).toContainText('new.ARW');
   await expect(page.getByTestId('tier-badge')).toHaveText('full', { timeout: 20_000 });
   expect(await state(page, 's.frames.map(f => f.path)')).toEqual(['/mock/Roll 01/new.ARW']);
+});
+
+test('5219 density scan keeps scene light, output selection and undo in agreement', async ({ page }) => {
+  await openRoll(page);
+  await page.locator('[data-stock="kodak_vision3_500t"]').click();
+  await page.getByTestId('divere-toggle').click();
+  await expect.poll(() => state(page, 's.sidecar.params.divereInversion')).toBe(true);
+  await page.getByTestId('divere-light').click();
+  await page.getByText('Daylight · D65', {exact:true}).click();
+  await expect.poll(() => state(page, 's.sidecar.params.filmInputIlluminant')).toBe('D65');
+  await expect(page.locator('[data-section="latitude"]')).toContainText('Density scan');
+  await expect(page.locator('[data-section="latitude"]')).toContainText('not calibrated');
+  await expect(page.getByTestId('adapt-scene')).toHaveCount(0);
+  await expect(page.getByTestId('tier-badge')).toHaveText('full', {timeout:20_000});
+  await page.screenshot({path:'../output/5219-neutral-check/interface-5219.png',fullPage:true});
+  await page.locator('[data-testid="paper-list"] [data-stock="kodak_2383"]').click();
+  await expect.poll(() => state(page, 's.sidecar.params.divereInversion')).toBe(false);
+  await page.keyboard.press('Control+z');
+  await expect.poll(() => state(page, 's.sidecar.params.divereInversion')).toBe(true);
+  expect(await state(page, 's.sidecar.params.filmInputIlluminant')).toBe('D65');
 });
 
 test('a film edit reaches the sidecar and the engine', async ({ page }) => {
@@ -106,10 +147,32 @@ test('Escape cancels a slider draft without adding history; Enter and blur commi
   await expect(field).not.toBeFocused();
   await field.fill('1');
   await field.press('Enter');
-  await expect.poll(() => state(page, 's.sidecar.params.exposureCompensationEV')).toBe(1);
+  await expect.poll(() => state(page, 's.sidecar.params.exposureBaselineEV + s.sidecar.params.exposureCompensationEV')).toBeCloseTo(1);
   await field.fill('3');
   await field.press('Tab');
-  await expect.poll(() => state(page, 's.sidecar.params.exposureCompensationEV')).toBe(3);
+  await expect.poll(() => state(page, 's.sidecar.params.exposureBaselineEV + s.sidecar.params.exposureCompensationEV')).toBeCloseTo(3);
+});
+
+test('a fast slider drag keeps its final value, refreshes the preview and undoes as one gesture', async ({ page }) => {
+  // A timed host models the asynchronous native renderer. The zero-delay
+  // browser mock instead performs full-frame color math on the input thread.
+  await page.goto('/?open=&renderDelay=100');
+  await expect(page.getByTestId('tier-badge')).toHaveText('full', { timeout: 20000 });
+  await page.getByRole('tab', { name: 'Post-Dev', exact: true }).click();
+  const slider = page.getByTestId('adj-exposure').getByRole('slider');
+  const box = (await slider.boundingBox())!;
+  const version = await state(page, 's.imageVersion');
+  const history = await state(page, 's.undo.length');
+  await page.mouse.move(box.x + box.width * .2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * .8, box.y + box.height / 2, { steps: 12 });
+  await page.mouse.up();
+  await expect.poll(() => state(page, 's.sidecar.adjustments.exposure')).toBeCloseTo(1.8, 1);
+  await expect.poll(() => state(page, 's.imageVersion')).toBeGreaterThan(version);
+  await expect(page.getByTestId('tier-badge')).toHaveText('full');
+  expect(await state(page, 's.undo.length')).toBe(history + 1);
+  await page.keyboard.press('Control+z');
+  await expect.poll(() => state(page, 's.sidecar.adjustments.exposure')).toBe(0);
 });
 
 test('Escape cancels a unit draft without adding history; Enter and blur commit', async ({ page }) => {
@@ -150,11 +213,13 @@ test('the language switch renames the rails', async ({ page }) => {
   await expect(page.getByTestId('left-rail')).toContainText('Film and Print');
 });
 
-test('the export page names the file and holds the frame while it runs', async ({ page }) => {
+test('the export page names the file and holds the frame while it runs', async ({ page }, info) => {
   await openRoll(page);
   await page.getByTestId('export-button').click();
   await expect(page.getByTestId('export-page')).toBeVisible();
   await expect(page.getByTestId('export-sample')).toContainText('DSC_0001_Portra_400');
+  await expect(page.getByTestId('export-proof')).toBeVisible();
+  await page.screenshot({ path: info.outputPath('studio-export.png') });
   await page.getByTestId('export-run').click();
   await expect.poll(() => state(page, 's.batchExporting')).toBe(false);
   await expect(page.getByTestId('export-page')).toContainText('DSC_0001');
@@ -172,6 +237,8 @@ for (const scale of [100, 115, 130]) {
     await page.getByTestId('canvas').click();
     await page.keyboard.press('Control+a');
     expect(await state(page, 's.picked.length')).toBe(8);
+    await page.getByTestId('resource-tab-looks').click();
+    await page.locator('[data-section="clipboard"] .disclosure').click();
     const buttons = page.locator('.clipboard-actions button');
     await expect(buttons).toHaveCount(3);
     for (const b of await buttons.all()) {
@@ -204,13 +271,20 @@ test('feedback: reset layout restores visibility, scale and sections', async ({ 
   await openRoll(page);
   await page.evaluate(() => {
     const spk = (window as unknown as { __spk: { settingsStore: { getState(): { set(k: string, v: unknown): void } } } }).__spk;
-    for (const [k,v] of Object.entries({ interfaceScale: 130, leftCollapsed: true, filmstripCollapsed: true, collapsedSections: { film: true } })) spk.settingsStore.getState().set(k,v);
+    for (const [k,v] of Object.entries({ interfaceScale: 130, leftCollapsed: true, filmstripCollapsed: true, collapsedSections: { film: true },
+      resourceTab: 'history', soloPanels: true, panelOrder: { preDev: ['latitude', 'camera'] }, importRawOnly: true })) spk.settingsStore.getState().set(k,v);
   });
   await page.keyboard.press('Control+,');
   await page.getByRole('button', { name: 'Reset All Layout', exact: true }).click();
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('left-rail')).toBeVisible();
   await expect(page.getByTestId('filmstrip')).toBeVisible();
+  await expect(page.getByTestId('resource-tab-materials')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('[data-panel-group=preDev] .panel-stack-item > section').first()).toHaveAttribute('data-section', 'camera');
+  expect(await page.evaluate(() => {
+    const s = (window as unknown as { __spk: { settingsStore: { getState(): { soloPanels: boolean; panelOrder: unknown; importRawOnly: boolean } } } }).__spk.settingsStore.getState();
+    return { solo: s.soloPanels, order: s.panelOrder, rawOnly: s.importRawOnly };
+  })).toEqual({ solo: false, order: {}, rawOnly: true });
   await expect(page.locator('[data-stock="kodak_gold_200"]')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.style.getPropertyValue('--ui-scale'))).toBe('1.15');
 });

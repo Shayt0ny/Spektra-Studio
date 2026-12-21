@@ -29,3 +29,7 @@ notice into the app's `Resources/engine/`; the app lists them only where
 `FeatureFlags.blackAndWhite` is on. `engine/tests/bw_checks.py` renders them from a scratch
 resources directory that overlays this one on `engine/resources/`. The engine does not read `paper_grades.json` or this
 directory's `neutral_print_filters.json`; a caller sends the pack on the wire.
+
+## Windows upstream expansion, 2026-11-22
+
+The 96 additional profiles retain the source data, assumptions and attribution from fixed upstream commit `360db89347852d8db9feca62cd8206978b24b995`. See [Upstream-profiles-20261122-NOTICE.md](Upstream-profiles-20261122-NOTICE.md) for their individual sources. The six existing product profiles and original baked materials are retained. Derived/alias profiles remain identified by their metadata; rendering them does not establish physical calibration.

@@ -1,25 +1,30 @@
 // Export immutable frame settings. The host grades, crops, converts colour
 // and writes atomically; full-resolution pixels never enter the webview.
 
-import { type Adjustments, curveTables, isNeutral, layer2Pixel, layer2Uniforms } from '@shared/adjustments';
+import { type Adjustments, ADJUSTMENTS_DEFAULT, applyLayer2, curveTables, isNeutral, layer2Pixel, layer2Uniforms } from '@shared/adjustments';
+import { creativeLutActive } from '@shared/creativeLut';
 import { type Geometry, GEOMETRY_DEFAULT, isIdentity, outputSize, sourcePoint } from '@shared/geometry';
 import { canvasGeometryFor, resolveFilmEdgeParams, sourceGeometryFor } from '@shared/filmEdge';
 import type { FileMetadata, PairInfo } from '@shared/protocol';
 import { decodePair, isPairPath, pairFitRegion, pairSnapshotFor, resolvePairParams, sourcePairLayout, type HalfFramePair } from '@shared/pair';
 import { type FilmParams, type FeatureGate, filmFormatMM, fullDelta, normalizeStockPair } from '@shared/params';
-import { type DecodeSettings, type Sidecar, decodeSidecar, newSidecar } from '@shared/sidecar';
+import { type DecodeSettings, type Sidecar, decodeSidecar, portableRecipe, filmStrengthWire } from '@shared/sidecar';
 import { decodeWire, isRawPath } from '@shared/whiteBalance';
 import type { StockCatalog } from '@shared/stocks';
 import { latitudeRequest } from '@shared/latitude';
 import { tz } from '../i18n';
 import { host } from '../host/client';
+import { renderSeed } from '../host/renderSeed';
 import { baseName, dirName, joinPath, platform } from '../platform';
 import { type ExportRecipe, extensionOf, hostFormat, resolveTarget, stem, stockToken } from './recipes';
+import {snapshotNewPhotoDefault} from '../state/styleLibrary';
+import {applyNewPhotoDefault} from '../state/newPhotoDefaults';
 
 export interface FrameToExport {
   path: string;
   session?: string;
   noFilm: boolean;
+  filmStrength?: number;
   params: FilmParams;
   adjustments: Adjustments;
   geometry: Geometry;
@@ -35,6 +40,7 @@ export interface FrameToExport {
   scenePlacementSide?: 'right';
   sourceGeometry?: Geometry;
   pair?: HalfFramePair & { printEffects?: boolean };
+  recipe?: Record<string, unknown>;
 }
 
 export type ExportOutcome =
@@ -78,6 +84,7 @@ function snapshotGeometry(sidecar: Sidecar, params: FilmParams, gate: FeatureGat
   const noFilm = sidecar.noFilm === true;
   return {
     noFilm,
+    filmStrength: sidecar.filmStrength,
     geometry: canvasGeometryFor(params, sidecar.geometry, gate, noFilm),
     sourceGeometry: sourceGeometryFor(params, sidecar.geometry, gate, noFilm) ?? GEOMETRY_DEFAULT,
     filmGeometry: canvasGeometryFor(params, sidecar.geometry, gate),
@@ -91,23 +98,36 @@ function snapshotGeometry(sidecar: Sidecar, params: FilmParams, gate: FeatureGat
 export async function captureExportFrames(
   paths: readonly string[], selected: SelectedExportFrame | null, catalog: StockCatalog,
   gate: FeatureGate, recalculateEffectsAfterCrop: boolean, cancelled: () => boolean = () => false,
+  sources?: { load(path: string): Promise<unknown>; loadPair?(path: string): Promise<unknown>; rawDecoder?: DecodeSettings['rawDecoder'] },
 ): Promise<PreparedExportFrame[]> {
   const current = selected ? structuredClone(selected) : null;
   const frozenGate = structuredClone(gate);
+  const frozenPaths=[...paths];
+  const rawDecoder = sources?.rawDecoder;
+  const load = sources?.load ?? ((path: string) => platform().sidecarLoad(path));
+  if(cancelled())return [];
+  const defaultStyle=frozenPaths.some(path=>path!==current?.path&&!isPairPath(path))?await snapshotNewPhotoDefault():null;
   const result: PreparedExportFrame[] = [];
-  for (const path of [...paths]) {
+  for (const path of frozenPaths) {
     if (cancelled()) break;
     try {
       const active = path === current?.path ? current : null;
-      const saved = active ? null : await platform().sidecarLoad(path);
-      const sidecar = active?.sidecar ?? structuredClone(saved == null ? newSidecar() : decodeSidecar(saved));
+      const saved = active ? null : await load(path);
+      if (cancelled()) break;
+      const sidecar = active?.sidecar ?? applyNewPhotoDefault(saved,isPairPath(path)?null:defaultStyle).sidecar;
+      if (!active && rawDecoder && isRawPath(path)) sidecar.decode = { ...sidecar.decode, rawDecoder };
       if (isPairPath(path)) {
-        const pair = active?.pair ?? decodePair(await platform().pairLoad(path));
+        const pair = active?.pair ?? decodePair(await (sources?.loadPair ? sources.loadPair(path) : platform().pairLoad(path)));
         if (!pair) throw new Error(tz('The half-frame pair recipe cannot be read.', '无法读取半格拼接配方。'));
         const shots: PairInfo = {};
         for (const side of ['left', 'right'] as const) {
           const hole = pair[side];
           if (!hole) throw new Error(tz('Fill both half-frame holes before exporting.', '导出半格拼接前，请先填满两格。'));
+          if (!active && sources) {
+            const own = decodeSidecar(await load(hole.path));
+            if (rawDecoder && isRawPath(hole.path)) own.decode = { ...own.decode, rawDecoder };
+            pair[side] = { ...hole, decode: own.decode, geometry: own.geometry };
+          }
           const known = active?.pairInfo?.[side];
           shots[side] = known ?? { ...(await host().probe(hole.path)), available: true };
           if (!shots[side]?.available) throw new Error(shots[side]?.error ?? tz('A half-frame photograph cannot be read.', '无法读取半格中的照片。'));
@@ -118,7 +138,7 @@ export async function captureExportFrames(
         result.push({ path, frame: structuredClone({ path, session: active?.session, params,
           adjustments: sidecar.adjustments, ...snapshotGeometry(sidecar, params, frozenGate),
           decode: sidecar.decode, gate: frozenGate, native, pair: pairSnapshotFor(pair, params),
-          dateTaken: shots.left?.metadata?.datetime_original ?? shots.right?.metadata?.datetime_original,
+          dateTaken: shots.left?.metadata?.datetime_original ?? shots.right?.metadata?.datetime_original, recipe: portableRecipe(sidecar),
           scenePlacement: sidecar.placementNeedsFit ? { ...latitudeRequest(params.sceneLatitude), region: pairFitRegion(pair, params.placementIsRight) } : undefined,
           scenePlacementSide: sidecar.placementNeedsFit && params.placementIsRight ? 'right' : undefined,
         }) });
@@ -138,7 +158,7 @@ export async function captureExportFrames(
         path, session: active?.session, params, adjustments: sidecar.adjustments,
         ...snapshotGeometry(sidecar, params, frozenGate),
         decode: sidecar.decode, gate: frozenGate, native,
-        dateTaken: active?.dateTaken ?? info?.metadata.datetime_original,
+        dateTaken: active?.dateTaken ?? info?.metadata.datetime_original, recipe: portableRecipe(sidecar),
         scenePlacement: sidecar.placementNeedsFit ? latitudeRequest(params.placementIsRight ? params.sceneLatitudeOther : params.sceneLatitude) : undefined,
       }) });
     } catch (e) {
@@ -158,6 +178,11 @@ export function filePixels(
   out: { width: number; height: number },
   midGrey: number,
 ): Uint16Array {
+  if(a.enabled && creativeLutActive(a.creativeLut)) {
+    const graded=Float32Array.from(src,v=>v/65535);
+    applyLayer2(graded,srcSize.width,srcSize.height,a,midGrey);
+    return filePixels(Uint16Array.from(graded,v=>Math.round(Math.max(0,Math.min(1,v))*65535)),srcSize,g,{...ADJUSTMENTS_DEFAULT,enabled:false},out,midGrey);
+  }
   // The neutral full-size export is already the file's RGB16. Running the
   // sampler and the whole grade for every pixel cost ~5 s for 33 MP. Keep an
   // independent result and the same opaque alpha as the general path.
@@ -202,6 +227,7 @@ export function filePixels(
 }
 
 export function outputFor(r: ExportRecipe, g: Geometry, native: { width: number; height: number }) {
+  if (r.format === 'raw-master' || r.format === 'original') return native;
   const o = outputSize(g, native);
   if (!r.longEdge || r.longEdge >= Math.max(o.width, o.height)) return o;
   const k = r.longEdge / Math.max(o.width, o.height);
@@ -213,6 +239,7 @@ export interface ExportJob {
   progressId: string;
 }
 export interface ExportControl {
+  exportFormats?: readonly string[];
   tiffOptions?: readonly string[];
   frameOptions?: readonly string[];
   cancelled?: () => boolean;
@@ -223,7 +250,9 @@ let exportSerial = 0;
 /** Ordinary output follows the saved display mode. DI requires film simulation
  * and uses the negative's film-side geometry and placement. */
 function recipeView(r: ExportRecipe, f: FrameToExport, control: ExportControl) {
-  const di = r.format === 'di', noFilm = !di && f.noFilm;
+  const master = r.format === 'raw-master' || r.format === 'original';
+  if (r.format === 'raw-master' && !isRawPath(f.path)) throw new Error(tz('RAW development masters require a RAW source.', 'RAW 显影母版仅适用于 RAW 原片。'));
+  const di = r.format === 'di', noFilm = master || !di && f.noFilm;
   if (di && f.noFilm) throw new Error('Enable film simulation before exporting a Digital Intermediate.');
   if (noFilm) {
     if (f.pair || isPairPath(f.path) || f.params.filmEdge.pair)
@@ -233,10 +262,23 @@ function recipeView(r: ExportRecipe, f: FrameToExport, control: ExportControl) {
   }
   return {
     ...(noFilm ? { no_film: true } : {}),
-    geometry: di ? f.filmGeometry : f.geometry,
-    source_geometry: di ? f.filmSourceGeometry : f.sourceGeometry ?? GEOMETRY_DEFAULT,
+    geometry: master ? GEOMETRY_DEFAULT : di ? f.filmGeometry : f.geometry,
+    source_geometry: master ? GEOMETRY_DEFAULT : di ? f.filmSourceGeometry : f.sourceGeometry ?? GEOMETRY_DEFAULT,
     scene_placement: noFilm ? undefined : f.scenePlacement,
     scene_placement_side: noFilm ? undefined : f.scenePlacementSide,
+  };
+}
+
+// Keep every image-forming option in one place. Proof and file output
+// differ in their destination, codec options and readback size only.
+function renderInputs(r: ExportRecipe, f: FrameToExport, catalog: StockCatalog, view: ReturnType<typeof recipeView>) {
+  const master = r.format === 'raw-master' || r.format === 'original';
+  return {
+    session: f.session, source_path: f.path, stochastic_seed: renderSeed(f.path),
+    params: fullDelta(f.params, f.gate, catalog), decode: decodeWire(f.decode, isRawPath(f.path)) ?? undefined,
+    adjustments: master ? ADJUSTMENTS_DEFAULT : f.adjustments, ...view,
+    ...(master || r.format === 'di' ? {} : filmStrengthWire({ ...f, filmStrength: f.filmStrength ?? 1 })),
+    pair: f.pair, color_space: r.colorSpace, long_edge: master || r.format === 'di' ? 0 : r.longEdge,
   };
 }
 
@@ -251,7 +293,22 @@ export async function exportFrame(
   const cancelled = () => control.cancelled?.() ?? false;
   try {
     if (cancelled()) return { kind: 'cancelled' };
+    if (r.format === 'original') {
+      if (!methods?.includes('copy_original')) throw new Error(tz('Update the engine for original copy export.', '请更新引擎以导出原片副本。'));
+      if (f.pair || isPairPath(f.path)) throw new Error(tz('A pair is a recipe, not a single original file.', '拼接配方不是单张原片，不能作为原片复制。'));
+      const { dir, base } = await targetFor(r, f, catalog); await platform().ensureDir(dir);
+      const ext = baseName(f.path).split('.').at(-1) ?? 'raw';
+      const target = await resolveTarget(dir, base, ext, r.existing === 'overwrite' ? 'addSuffix' : r.existing,
+        async (path) => await platform().pathExists(path) || await platform().pathExists(`${path}.spektra-recipe.json`), joinPath);
+      if (cancelled()) return { kind: 'cancelled' }; if (!target) return { kind: 'skipped', path: joinPath(dir, `${base}.${ext}`) };
+      const job = { session: '', progressId: `copy-${Date.now()}-${++exportSerial}` }; control.active?.(job);
+      const result = await host().transport.request('copy_original', { source_path: f.path, path: target.path, recipe: f.recipe ?? { schemaVersion: 3, decode: f.decode, params: f.params, adjustments: f.adjustments, geometry: f.geometry, noFilm: f.noFilm }, overwrite: false, progress_id: job.progressId }, { timeoutMs: 1_800_000 });
+      const copied = result.result;
+      if (typeof copied.path !== 'string' || typeof copied.width !== 'number' || typeof copied.height !== 'number') throw new Error('Invalid original copy response');
+      return { kind: 'written', path: copied.path, width: copied.width, height: copied.height, carriesEdits: false };
+    }
     const view = recipeView(r, f, control);
+    if (['png16', 'webp-lossless'].includes(hostFormat(r)) && !control.exportFormats?.includes(hostFormat(r))) throw new Error(tz('Update the engine for this export format.', '请更新引擎以使用此导出格式。'));
     if (f.pair && !methods?.includes('open_pair')) throw new Error(tz('This engine cannot export half-frame pairs. Update the engine.', '此引擎无法导出半格拼接，请更新引擎。'));
     if ((r.format === 'tiff' || r.format === 'di') &&
         ((r.tiffCompression === 'lzw' && !control.tiffOptions?.includes('lzw')) ||
@@ -268,25 +325,22 @@ export async function exportFrame(
     const target = await resolveTarget(dir, base, extensionOf(r), r.existing, (p) => platform().pathExists(p), joinPath);
     if (cancelled()) return { kind: 'cancelled' };
     if (!target) return { kind: 'skipped', path: joinPath(dir, `${base}.${extensionOf(r)}`) };
-    const params = fullDelta(f.params, f.gate, catalog);
-    const decode = decodeWire(f.decode, isRawPath(f.path));
+    const inputs = renderInputs(r, f, catalog, view);
     const job = { session: f.session ?? '', progressId: `export-${Date.now()}-${++exportSerial}` };
     control.active?.(job);
     const res = await host().transport.request(r.format === 'di' ? 'export_cineon' : 'export_frame', {
-      session: f.session, source_path: f.path, params, decode: decode ?? undefined,
-      adjustments: f.adjustments, ...view,
-      pair: f.pair,
+      ...inputs,
       path: target.path, format: hostFormat(r), quality: r.format === 'jpeg' ? r.quality : undefined,
       tiff_compression: r.format === 'tiff' || r.format === 'di' ? r.tiffCompression ?? 'none' : undefined,
       embed_preview: r.format === 'tiff' ? r.embedsPreview ?? false : undefined,
-      color_space: r.colorSpace, long_edge: r.format === 'di' ? 0 : r.longEdge, overwrite: target.overwrite, progress_id: job.progressId,
+      overwrite: target.overwrite, progress_id: job.progressId,
     }, { timeoutMs: 1_800_000 });
     if (res.payload.byteLength) throw new Error(tz('export_frame unexpectedly returned image data.', 'export_frame 意外返回了图像数据。'));
     const { path, width, height, timings_ms } = res.result;
     if (typeof path !== 'string' || typeof width !== 'number' || typeof height !== 'number' || width <= 0 || height <= 0)
       throw new Error(tz('The engine returned invalid export dimensions.', '引擎返回的导出尺寸无效。'));
     platform().log('info', `export (${hostFormat(r)}, ${width}x${height}) host ms: ${JSON.stringify(timings_ms ?? {})} · TOTAL ${Math.round(performance.now() - started)}`);
-    return { kind: 'written', path, width, height, carriesEdits: r.format !== 'di' };
+    return { kind: 'written', path, width, height, carriesEdits: r.format !== 'di' && r.format !== 'raw-master' };
   } catch (e) {
     if (cancelled() && (e as { code?: string }).code === 'cancelled') return { kind: 'cancelled' };
     return { kind: 'failed', message: e instanceof Error ? e.message : String(e) };
@@ -310,11 +364,7 @@ export async function renderProof(
   control.active?.(job);
   try {
     const proof = await host().renderProof({
-      session: f.session, source_path: f.path, params: fullDelta(f.params, f.gate, catalog),
-      decode: decodeWire(f.decode, isRawPath(f.path)) ?? undefined,
-      adjustments: f.adjustments, ...view, format: r.format === 'di' ? 'di' : hostFormat(r),
-      pair: f.pair,
-      color_space: r.colorSpace, long_edge: r.format === 'di' ? 0 : r.longEdge,
+      ...renderInputs(r, f, catalog, view), format: r.format === 'di' ? 'di' : hostFormat(r),
       display, proof_long_edge: Math.max(1, Math.min(4096, Math.ceil(edge))), generation, progress_id: job.progressId,
     });
     return control.cancelled?.() ? null : proof;

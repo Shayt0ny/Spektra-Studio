@@ -15,6 +15,7 @@
 
 #include <libraw/libraw.h>
 #include "io/camera_libraw.hpp"
+#include "io/raw_calibration.hpp"
 #include "io/raw_active_area.hpp"
 
 #include "io/raw_decoder.hpp"
@@ -23,6 +24,7 @@
 #include "tiff_ifd.hpp"
 #include "white_balance.hpp"
 #include "raw_candidate_api.hpp"
+#include "png_xmp.hpp"
 #if !defined(SPEKTRALAB_RAW_CANDIDATE_MODULE)
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -378,6 +380,7 @@ struct Raster {
     uint32_t codes = 0;       // 256 / 65536 for integer sources, 0 for float
     std::vector<uint8_t> icc;
     Metadata meta;
+    bool png_has_xmp = false;
 };
 
 // ---- TIFF
@@ -632,13 +635,16 @@ static void jpeg_segments(const std::vector<uint8_t>& f, std::vector<uint8_t>& i
     for (auto& p : icc_parts) icc.insert(icc.end(), p.second.begin(), p.second.end());
 }
 
-static void png_chunks(const std::vector<uint8_t>& f, std::vector<uint8_t>& icc, Metadata& meta) {
+static bool png_chunks(const std::vector<uint8_t>& f, std::vector<uint8_t>& icc, Metadata& meta) {
+    png_xmp::PacketGate xmp;
     size_t i = 8;
-    while (i + 12 <= f.size()) {
+    while (i <= f.size() && f.size() - i >= 12) {
         const uint32_t len = be32(&f[i]);
-        if (i + 12 + size_t(len) > f.size()) break;
+        if (size_t(len) > f.size() - i - 12) break;
         const uint8_t* type = &f[i + 4];
         const uint8_t* body = &f[i + 8];
+        if (std::memcmp(type, "IEND", 4) == 0) break;
+        xmp.observe(type, body, len);
         if (std::memcmp(type, "iCCP", 4) == 0) {
             size_t name = 0;
             while (name < len && body[name]) ++name;
@@ -656,11 +662,12 @@ static void png_chunks(const std::vector<uint8_t>& f, std::vector<uint8_t>& icc,
         }
         i += 12 + len;
     }
+    return xmp.should_query();
 }
 
 static bool decode_stb(const std::vector<uint8_t>& f, FileKind kind, Raster& out, bool header_only, std::string& error) {
     if (kind == FileKind::Jpeg) jpeg_segments(f, out.icc, out.meta);
-    else png_chunks(f, out.icc, out.meta);
+    else out.png_has_xmp = png_chunks(f, out.icc, out.meta);
     int w = 0, h = 0, comp = 0;
     if (!stbi_info_from_memory(f.data(), int(f.size()), &w, &h, &comp)) {
         error = std::string("image header unreadable: ") + stbi_failure_reason();
@@ -722,7 +729,7 @@ static int flip_to_orientation(int flip) {
     }
 }
 
-static void raw_metadata(LibRaw& raw, Metadata& meta) {
+static void raw_metadata(LibRaw& raw, Metadata& meta, const spk::io::WhiteBalanceCalibration& calibration) {
     const auto& id = raw.imgdata.idata;
     const auto& other = raw.imgdata.other;
     meta.make = trimmed(id.make, sizeof id.make);
@@ -753,7 +760,7 @@ static void raw_metadata(LibRaw& raw, Metadata& meta) {
     }
     meta.orientation = flip_to_orientation(raw.imgdata.sizes.flip);
     double t = 0, tint = 0;
-    if (as_shot_temperature_tint(raw, t, tint)) {
+    if (as_shot_temperature_tint(calibration, raw.imgdata.color.cam_mul, t, tint)) {
         meta.as_shot_temperature_k = t;
         meta.as_shot_tint = tint;
     }
@@ -790,7 +797,8 @@ static void oriented_size(uint32_t& w, uint32_t& h, int orientation) {
     if (orientation >= 5) std::swap(w, h);
 }
 
-bool probe_file_impl(const fs::path& path, Probe& out, std::string& error) {
+static bool read_probe(const fs::path& path, Probe& out, spk::io::WhiteBalanceCalibration& calibration,
+                       std::string& error) {
     out = Probe{};
     std::error_code ec;
     if (!fs::is_regular_file(path, ec)) { error = "not found: " + path_utf8(path); return false; }
@@ -800,7 +808,8 @@ bool probe_file_impl(const fs::path& path, Probe& out, std::string& error) {
     if (out.kind == FileKind::Raw) {
         auto raw = std::make_unique<spk::io::CameraLibRaw>(LIBRAW_OPTIONS_NO_DATAERR_CALLBACK);
         if (!raw_open(*raw, path, error, &out.metadata)) return false;
-        raw_metadata(*raw, out.metadata);
+        calibration = spk::io::white_balance_calibration(raw->imgdata.idata, raw->imgdata.color);
+        raw_metadata(*raw, out.metadata, calibration);
         const auto area = spk::io::camera_active_area(raw->imgdata.idata.make, raw->imgdata.idata.model, raw->imgdata.sizes);
         out.width = area.width;
         out.height = area.height;
@@ -811,16 +820,27 @@ bool probe_file_impl(const fs::path& path, Probe& out, std::string& error) {
     Raster r;
     if (!read_raster(path, out.kind, r, true, error)) return false;
     out.metadata = r.meta;
+#ifdef _WIN32
+    if (r.png_has_xmp) png_xmp::fill_missing(path, out.metadata);
+#endif
     out.width = r.width;
     out.height = r.height;
     oriented_size(out.width, out.height, out.metadata.orientation);
     return true;
 }
 
+bool probe_file_impl(const fs::path& path, Probe& out, std::string& error) {
+    spk::io::WhiteBalanceCalibration calibration;
+    return read_probe(path, out, calibration, error);
+}
+
 bool decode_linear_prophoto_impl(const fs::path& path, const DecodeOptions& options, FloatImage& out,
                             Probe& probe, std::string& error) {
-    if (!probe_file_impl(path, probe, error)) return false;
-    const bool custom_wb = options.temperature_k.has_value();
+    // Use the unrounded As Shot values and matrix from this very probe. A
+    // second header read for custom WB could observe a different file.
+    spk::io::WhiteBalanceCalibration calibration;
+    if (!read_probe(path, probe, calibration, error)) return false;
+    const bool custom_wb = options.temperature_k.has_value() || options.tint.has_value();
     if (custom_wb && probe.kind != FileKind::Raw) {
         error = std::string(kUnsupportedPrefix) + "white balance at decode applies to RAW files only";
         return false;
@@ -834,9 +854,13 @@ bool decode_linear_prophoto_impl(const fs::path& path, const DecodeOptions& opti
         spk::io::DecodedRaw decoded;
         std::array<float, 4> mul{};
         if (custom_wb) {
-            auto raw = std::make_unique<spk::io::CameraLibRaw>(LIBRAW_OPTIONS_NO_DATAERR_CALLBACK);
-            if (!raw_open(*raw, path, error)) return false;
-            if (!multipliers_for(*raw, *options.temperature_k, options.tint.value_or(0.0), mul, error)) {
+            const auto temperature = options.temperature_k ? options.temperature_k : probe.metadata.as_shot_temperature_k;
+            const auto tint = options.tint ? options.tint : probe.metadata.as_shot_tint;
+            if (!temperature || !tint) {
+                error = std::string(kUnsupportedPrefix) + "cannot resolve an independent As Shot white-balance component";
+                return false;
+            }
+            if (!multipliers_for(calibration, *temperature, *tint, mul, error)) {
                 error = kUnsupportedPrefix + error;
                 return false;
             }
@@ -931,6 +955,7 @@ bool thumbnail_impl(const fs::path& path, uint32_t long_edge, Rgba8& out, std::s
         const int orientation = flip_to_orientation(raw->imgdata.sizes.flip);
         std::vector<float> rgb;
         uint32_t w = 0, h = 0;
+        bool jpeg_preview = false;
         if (raw->unpack_thumb() == LIBRAW_SUCCESS) {
             const auto& th = raw->imgdata.thumbnail;
             if (th.tformat == LIBRAW_THUMBNAIL_JPEG && th.thumb) {
@@ -939,6 +964,7 @@ bool thumbnail_impl(const fs::path& path, uint32_t long_edge, Rgba8& out, std::s
                     stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(th.thumb), int(th.tlength), &iw, &ih, &comp, 3),
                     stbi_image_free);
                 if (px) {
+                    jpeg_preview = true;
                     w = uint32_t(iw); h = uint32_t(ih);
                     rgb.assign(px.get(), px.get() + size_t(w) * h * 3);
                 }
@@ -950,7 +976,7 @@ bool thumbnail_impl(const fs::path& path, uint32_t long_edge, Rgba8& out, std::s
             }
         }
         if (!rgb.empty()) {
-            source = "embedded";
+            source = jpeg_preview ? "embedded-jpeg" : "embedded-bitmap";
             shrink_rgb(rgb, w, h, long_edge);
             std::vector<uint8_t> rgba(size_t(w) * h * 4);
             for (size_t p = 0; p < size_t(w) * h; ++p) {
@@ -1022,6 +1048,13 @@ bool thumbnail_impl(const fs::path& path, uint32_t long_edge, Rgba8& out, std::s
 
 namespace {
 #if !defined(SPEKTRALAB_RAW_CANDIDATE_MODULE)
+std::string combined_raw_error(const std::string& stable,const std::string& fallback) {
+    // Classification is unsupported only when BOTH decoders explicitly say
+    // so. A corrupt file/missing module must retain a real decode-failure kind.
+    const bool unsupported=stable.rfind(kUnsupportedPrefix,0)==0&&fallback.rfind(kUnsupportedPrefix,0)==0;
+    return (unsupported?std::string(kUnsupportedPrefix):std::string{})+
+           "LibRaw: "+stable+"; candidate: "+fallback;
+}
 struct CandidateApi {
     RawCandidateRun run = nullptr;
     RawCandidateFree release = nullptr;
@@ -1068,7 +1101,7 @@ bool probe_file(const fs::path& path, Probe& out, std::string& error) {
         const auto stable_error = error;
         auto result = candidate({kRawCandidateAbi, 0, &path}, error);
         if (result && result->ok) { out = result->probe; error.clear(); return true; }
-        error = "LibRaw: " + stable_error + "; candidate: " + error;
+        error = combined_raw_error(stable_error,error);
     }
 #endif
     return false;
@@ -1099,22 +1132,31 @@ bool decode_linear_prophoto(const fs::path& path, const DecodeOptions& options, 
         error.clear();
         return true;
     }
-    if (options.raw_decoder == "auto") error = "LibRaw: " + stable_error + "; candidate: " + error;
+    if (options.raw_decoder == "auto") error = combined_raw_error(stable_error,error);
     return false;
 #endif
 }
 
 bool thumbnail(const fs::path& path, uint32_t long_edge, Rgba8& out, std::string& source,
-               std::string& error, bool embedded_only) {
-    if (thumbnail_impl(path, long_edge, out, source, error, embedded_only)) return true;
+               std::string& error, bool embedded_only, bool* embedded_jpeg) {
+    if (embedded_jpeg) *embedded_jpeg = false;
+    const auto finish = [&]() {
+        const bool jpeg = source == "embedded-jpeg";
+        if (embedded_jpeg) *embedded_jpeg = jpeg;
+        // The wire's existing thumbnail source stays compatible. An old
+        // candidate returning only "embedded" cannot prove it supplied JPEG.
+        if (jpeg || source == "embedded-bitmap") source = "embedded";
+        return true;
+    };
+    if (thumbnail_impl(path, long_edge, out, source, error, embedded_only)) return finish();
 #if !defined(SPEKTRALAB_RAW_CANDIDATE_MODULE)
     if (sniff_kind(path) == FileKind::Raw) {
         const auto stable_error = error;
         auto result = candidate({kRawCandidateAbi, 0, &path, nullptr, 2, long_edge, embedded_only}, error);
         if (result && result->ok) {
-            out = result->thumbnail; source = result->source; error.clear(); return true;
+            out = result->thumbnail; source = result->source; error.clear(); return finish();
         }
-        error = "LibRaw: " + stable_error + "; candidate: " + error;
+        error = combined_raw_error(stable_error,error);
     }
 #endif
     return false;

@@ -3,12 +3,12 @@
 // Workflow inspired by Photo-All, independently integrated with Spektra's
 // snapshots and renderer. Attribution: /PHOTO_ALL_REFERENCE.md.
 import * as Dialog from '@radix-ui/react-dialog';
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FileEntry } from '../platform';
 import { tz } from '../i18n';
-import { click, sessionStore } from '../state/session';
+import { click, sessionStore, useSession } from '../state/session';
 import { inTauri } from '../host/transport';
-import { lighttableStore, useLighttable, reviewKey, type ReviewMode, type Decision } from './review';
+import { lighttableStore, useLighttable, reviewKey, reviewEntries, reviewNeighbor, type ReviewMode, type Decision } from './review';
 import { reviewLoader } from './loader';
 import { ReviewImagePool, type ReviewImage } from './images';
 import { FIT_VIEW, fittedImage, gridWindow, panBy, stripWindow, zoomAt, type ReviewView } from './model';
@@ -18,6 +18,9 @@ import { FilmDesk, type DeskHandle } from './FilmDesk';
 import {defaultDeveloped,developedPreference} from './device';
 import { LibraryView } from './LibraryView';
 import { libraryStore, useLibrary } from './library';
+import { ExportTaskStatus } from '../windows/ExportTaskStatus';
+import { PhotoContextMenu,PhotoRating } from '../windows/PhotoContextMenu';
+import { FilmGate, ChevronLeft, ChevronRight } from '../controls/icons';
 
 const modeLabel = (mode: ReviewMode) => ({ library: tz('Albums & filters', '图集与筛选'), desk: tz('Film desk', '胶片台面'), grid: tz('Contact sheet', '接触表'), single: tz('Single', '单张'), compare: tz('Compare', '双图比较'), roll: tz('Film roll', '胶卷浏览') })[mode];
 const decisionLabel = (mark: Decision) => ({ keep: tz('Keep', '保留'), reject: tz('Reject', '排除'), unmarked: tz('Unmarked', '未标记') })[mark];
@@ -37,13 +40,15 @@ const Preview = memo(function Preview({ file, images }: { file: FileEntry; image
 });
 const ReviewCard = memo(function ReviewCard({ file, images, compact = false }: { file: FileEntry; images: Images; compact?: boolean }) {
   const active = useLighttable((s) => s.current === file.path), mark = useLighttable((s) => s.marks[reviewKey(file)] ?? 'unmarked');
-  return <button className={`lt-card ${compact ? 'lt-compact' : ''} ${active ? 'is-current' : ''} mark-${mark}`}
+  const readOnly = useLighttable(s => s.readOnly);
+  return <PhotoContextMenu file={file} readOnly={readOnly} onOpen={()=>{lighttableStore.getState().choose(file.path);lighttableStore.getState().setMode('single');}}><button className={`lt-card ${compact ? 'lt-compact' : ''} ${active ? 'is-current' : ''} mark-${mark}`}
     data-testid="lt-card" data-path={file.path} aria-pressed={active} title={file.name}
     onClick={() => lighttableStore.getState().choose(file.path)}
     onDoubleClick={() => { lighttableStore.getState().choose(file.path); lighttableStore.getState().setMode('single'); }}>
     <Preview file={file} images={images} />
     <span className="lt-card-caption"><span>{file.name}</span><b aria-label={decisionLabel(mark)}>{mark === 'keep' ? '✓' : mark === 'reject' ? '×' : ''}</b></span>
-  </button>;
+    <PhotoRating path={file.path} />
+  </button></PhotoContextMenu>;
 });
 const ContactSheet = memo(function ContactSheet({ files, images }: { files: FileEntry[]; images: Images }) {
   const { ref, size } = useViewport(), current = useLighttable((s) => s.current);
@@ -79,8 +84,8 @@ const FilmRoll = memo(function FilmRoll({ files, images, large = false }: { file
   </div>;
 });
 
-function Detail({ file, images, developed, view, onView, active, onActive }: {
-  file: FileEntry; images: Images; developed: boolean; view: ReviewView; onView: (view: ReviewView) => void; active: boolean; onActive(): void;
+const Detail = memo(function Detail({ file, images, developed, view, onView, active, paired }: {
+  file: FileEntry; images: Images; developed: boolean; view: ReviewView; onView: (view: ReviewView) => void; active: boolean; paired: boolean;
 }) {
   const { ref, size } = useViewport(), canvas = useRef<HTMLCanvasElement>(null);
   const result = useImage(file, 2048, developed, images, 10), image = result?.image;
@@ -94,29 +99,44 @@ function Detail({ file, images, developed, view, onView, active, onActive }: {
   useLayoutEffect(() => {
     const node = canvas.current; if (!node || !image) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    node.width = Math.max(1, Math.round(size.width * dpr)); node.height = Math.max(1, Math.round(size.height * dpr));
+    const width = Math.max(1, Math.round(size.width * dpr)), height = Math.max(1, Math.round(size.height * dpr));
+    // Retain the backing store during zoom/pan, including both synced panes.
+    if (node.width !== width) node.width = width;
+    if (node.height !== height) node.height = height;
     const ctx = node.getContext('2d', { alpha: false }); if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = '#181a1c'; ctx.fillRect(0, 0, size.width, size.height);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = '#121416'; ctx.fillRect(0, 0, size.width, size.height);
     const rect = fittedImage(size, image, view); ctx.imageSmoothingQuality = 'high'; ctx.drawImage(image.bitmap, rect.x, rect.y, rect.width, rect.height);
   }, [image, size, view]);
-  useEffect(() => { const node = canvas.current; return () => { if (node) { node.width = 1; node.height = 1; } }; }, []);
+  useLayoutEffect(() => {
+    const node = canvas.current;
+    return () => { if (node) { node.width = 1; node.height = 1; } };
+  }, [image]);
   const stop = (e: React.PointerEvent) => { drag.current = null; if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId); };
   return <section className={`lt-detail ${active ? 'is-active' : ''}`} data-testid="lt-detail" data-path={file.path} data-view-scale={view.scale} data-view-cx={view.cx} data-view-cy={view.cy}>
-    <header><button className="lt-photo-name" onClick={onActive} title={file.name}>{file.name}</button><span>{image ? imageLabel(image.kind) : developed ? tz('Preparing developed preview…', '正在准备显影预览…') : imageLabel('camera')}</span></header>
+    <header>
+      {paired && <b className="lt-side">{active ? 'B' : 'A'}</b>}
+      <strong className="lt-photo-name" title={file.name}>{file.name}</strong>
+      <span>{image ? image.medium === 'instant' ? tz('Instant print', '即时相纸') : imageLabel(image.kind) : developed ? tz('Preparing developed preview…', '正在准备显影预览…') : imageLabel('camera')}</span></header>
     <div className="lt-detail-image" ref={ref} data-testid="lt-detail-image"
-      onPointerDown={(e) => { if (e.button !== 0 || !image) return; onActive(); e.currentTarget.setPointerCapture(e.pointerId); drag.current = { x: e.clientX, y: e.clientY, view: latest.current }; }}
+      onPointerDown={(e) => { if (e.button !== 0 || !image) return; e.currentTarget.setPointerCapture(e.pointerId); drag.current = { x: e.clientX, y: e.clientY, view: latest.current }; }}
       onPointerMove={(e) => { if (drag.current && image) schedule(panBy(drag.current.view, e.clientX - drag.current.x, e.clientY - drag.current.y, size, image)); }}
       onPointerUp={stop} onPointerCancel={stop} onLostPointerCapture={() => { drag.current = null; }}
-      onDoubleClick={() => { pending.current = null; cancelAnimationFrame(raf.current); raf.current = 0; onView(view.scale === 1 ? { ...FIT_VIEW, scale: 2 } : FIT_VIEW); }}
+      onDoubleClick={event => {
+        if (!image) return;
+        pending.current = null; cancelAnimationFrame(raf.current); raf.current = 0;
+        const rect = event.currentTarget.getBoundingClientRect();
+        onView(view.scale === 1 ? zoomAt(view, 2, { x: event.clientX - rect.left, y: event.clientY - rect.top }, size, image) : FIT_VIEW);
+      }}
       onWheel={(e) => {
         if (!image) return;
         const rect = e.currentTarget.getBoundingClientRect();
-        schedule(zoomAt(latest.current, latest.current.scale * Math.exp(-e.deltaY * .0015), { x: e.clientX - rect.left, y: e.clientY - rect.top }, size, image));
+        const delta = e.deltaY * (e.deltaMode === 1 ? 18 : e.deltaMode === 2 ? size.height : 1);
+        schedule(zoomAt(latest.current, latest.current.scale * Math.exp(-delta * .0015), { x: e.clientX - rect.left, y: e.clientY - rect.top }, size, image));
       }}>
       {image ? <canvas ref={canvas} /> : <div className="lt-loading" role="status">{result?.error ?? tz('Loading preview…', '正在加载预览…')}</div>}
     </div>
   </section>;
-}
+});
 
 async function isFullscreen() {
   return inTauri() ? (await import('@tauri-apps/api/window')).getCurrentWindow().isFullscreen() : !!document.fullscreenElement;
@@ -133,50 +153,62 @@ export function Lighttable() {
 }
 function LighttableBody() {
   const s = useLighttable((state) => state), [images] = useState<Images>(() => ({ pool: new ReviewImagePool(), loader: reviewLoader() }));
+  const batch = useSession(state => state.batchExporting), readOnly = s.readOnly || batch;
   const [developed, setDevelopedState] = useState(()=>{const automatic=defaultDeveloped(sessionStore.getState().hello,(navigator as Navigator&{deviceMemory?:number}).deviceMemory,navigator.hardwareConcurrency);try{return developedPreference(localStorage,automatic);}catch{return automatic;}}), [view, setView] = useState<ReviewView>(FIT_VIEW), [sync, setSync] = useState(true);
   const setDeveloped=(value:boolean)=>{setDevelopedState(value);try{localStorage.setItem('spektra.lighttable.developed',value?'on':'off');}catch{return;}}
   const [referenceView, setReferenceView] = useState<ReviewView>(FIT_VIEW), [immersive, setImmersive] = useState(false), [notice, setNotice] = useState('');
   const full = useRef<{ initial: boolean | null; work: Promise<void> }>({ initial: null, work: Promise.resolve() });
   const root = useRef<HTMLDivElement>(null), closingAction = useRef(false), desk = useRef<DeskHandle>(null);
-  const current = s.entries.find((f) => f.path === s.current), reference = s.entries.find((f) => f.path === s.reference);
   const currentPath = s.current;
   const libraryError = useLibrary((v) => v.error);
-  const kept = s.entries.filter((f) => s.marks[reviewKey(f)] === 'keep');
+  const kept = useMemo(() => s.entries.reduce((n, f) => n + Number(s.marks[reviewKey(f)] === 'keep'), 0), [s.entries, s.marks]);
+  const visibleEntries = useMemo(() => reviewEntries({ entries: s.entries, marks: s.marks, filter: s.filter }), [s.entries, s.marks, s.filter]);
+  const positions = useMemo(() => new Map(visibleEntries.map((f, i) => [f.path, i])), [visibleEntries]);
+  const index = positions.get(s.current ?? '') ?? -1;
+  const pin = s.mode === 'compare' ? s.reference : null;
+  const previous = reviewNeighbor(visibleEntries, index, -1, pin);
+  const next = reviewNeighbor(visibleEntries, index, 1, pin);
+  const current = visibleEntries[index], reference = visibleEntries[positions.get(s.reference ?? '') ?? -1];
   useEffect(() => { images.pool.retainOwner(); return () => images.pool.releaseOwner(); }, [images]);
-  useEffect(() => { void libraryStore.getState().init(s.entries); }, [s.entries]);
+  useEffect(() => { if (!readOnly) void libraryStore.getState().init(s.entries); }, [s.entries, readOnly]);
   useEffect(() => {
     const node = root.current;
     const preventBrowserZoom = (e: WheelEvent) => { if (e.ctrlKey) e.preventDefault(); };
     node?.addEventListener('wheel', preventBrowserZoom, { passive: false });
     return () => node?.removeEventListener('wheel', preventBrowserZoom);
   }, []);
-  useEffect(() => { setView(FIT_VIEW); setReferenceView(FIT_VIEW); }, [currentPath, s.reference, s.mode, developed]);
+  useLayoutEffect(() => { setView(FIT_VIEW); }, [currentPath, s.mode, developed]);
+  useLayoutEffect(() => { setReferenceView(FIT_VIEW); }, [s.reference, s.mode, developed]);
   useEffect(() => {
-    if (developed || (s.mode !== 'single' && s.mode !== 'compare')) return;
-    const abort = new AbortController(), index = s.entries.findIndex((f) => f.path === currentPath);
+    if (readOnly || developed || (s.mode !== 'single' && s.mode !== 'compare')) return;
+    if (index < 0) return;
+    const abort = new AbortController();
     const timer = setTimeout(() => {
-      for (const file of [s.entries[index + 1], s.entries[index - 1]]) if (file) {
+      for (const file of [next, previous]) if (file) {
         const key = `${reviewKey(file)}:2048:camera`;
         void images.pool.acquire(key, (signal) => images.loader.load(file, 2048, false, signal), abort.signal, -10)
           .then((lease) => lease.release()).catch(() => {});
       }
     }, 250);
     return () => { clearTimeout(timer); abort.abort(); };
-  }, [currentPath, s.entries, s.mode, developed, images]);
+  }, [index, next, previous, s.mode, developed, images, readOnly]);
   const close = useCallback(async (edit = false, selectKept = false) => {
-    if (sessionStore.getState().batchExporting || closingAction.current) return;
+    if (closingAction.current) return;
     closingAction.current = true;
     const state = lighttableStore.getState(), path = state.current;
+    const readonly = state.readOnly || sessionStore.getState().batchExporting;
+    if (readonly && (edit || selectKept)) { closingAction.current = false; return; }
     const selected = state.entries.filter((f) => state.marks[reviewKey(f)] === 'keep').map((f) => f.path);
     try {
       await full.current.work;
       if (full.current.initial !== null) await setFullscreen(full.current.initial);
       libraryStore.getState().cancelAnalysis();
-      if (!await libraryStore.getState().flush()) return;
+      if (!readonly && !await libraryStore.getState().flush()) return;
       if (!await state.close()) return;
       if ((edit || selectKept) && !sessionStore.getState().batchExporting) {
         const editor = sessionStore.getState(), paths = edit && path ? [path] : selected;
-        const extra = state.entries.filter((f) => paths.includes(f.path) && !editor.frames.some((old) => old.path === f.path));
+        const wanted = new Set(paths), known = new Set(editor.frames.map(f => f.path));
+        const extra = state.entries.filter(f => wanted.has(f.path) && !known.has(f.path));
         if (extra.length) sessionStore.setState({ frames: [...editor.frames, ...extra] });
       }
       if (selectKept && selected.length && !sessionStore.getState().batchExporting) sessionStore.setState({ picked: selected });
@@ -191,9 +223,11 @@ function LighttableBody() {
   }, []);
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
+      if(document.querySelector('[data-photo-menu],[data-photo-dialog]'))return;
       const node = e.target as HTMLElement | null;
       if (node?.closest('input,select,textarea,[contenteditable="true"]')) return;
       const key = e.key.toLowerCase(), state = lighttableStore.getState();
+      if ((state.readOnly || sessionStore.getState().batchExporting) && ((e.ctrlKey || e.metaKey) && ['z','y'].includes(key) || ['p','x','u'].includes(key))) { e.preventDefault(); return; }
       if ((e.ctrlKey || e.metaKey) && key === 'q') { e.preventDefault(); if (inTauri()) void import('@tauri-apps/api/window').then((w) => w.getCurrentWindow().close()); return; }
       if ((e.ctrlKey || e.metaKey) && key === 'z') { e.preventDefault(); if (state.mode === 'library') { if (e.shiftKey) libraryStore.getState().redoAlbum(); else libraryStore.getState().undoAlbum(); } else if (e.shiftKey) state.redoMark(); else state.undoMark(); return; }
       if ((e.ctrlKey || e.metaKey) && key === 'y') { e.preventDefault(); if (state.mode === 'library') libraryStore.getState().redoAlbum(); else state.redoMark(); return; }
@@ -219,12 +253,12 @@ function LighttableBody() {
   const detail = s.mode === 'single' || s.mode === 'compare';
   return <Dialog.Root open onOpenChange={(open) => { if (!open) void close(); }}>
     <Dialog.Portal><Dialog.Overlay className="lt-overlay" />
-      <Dialog.Content ref={root} className={`lt-workspace ${immersive ? 'is-immersive' : ''}`} data-testid="lighttable" aria-describedby="lt-help"
+      <Dialog.Content ref={root} className={`lt-workspace studio-review ${immersive ? 'is-immersive' : ''}`} data-testid="lighttable" aria-describedby="lt-help"
         onEscapeKeyDown={(e) => e.preventDefault()} onPointerDownOutside={(e) => e.preventDefault()}>
         <header className="lt-header">
-          <div className="lt-brand"><span className="lt-brand-dot" /><div><Dialog.Title>{tz('Lighttable', '观片台')}</Dialog.Title><span>Spektra Studio</span></div></div>
+          <div className="lt-brand"><FilmGate className="workspace-mark" aria-hidden="true" /><div><Dialog.Title>{tz('Lighttable', '观片台')}</Dialog.Title><span>Spektra Studio</span></div></div>
           <nav className="lt-mode" aria-label={tz('Viewing mode', '观片模式')}>
-            {(['desk', 'grid', 'single', 'compare', 'roll', 'library'] as ReviewMode[]).map((mode) => <button key={mode} className={s.mode === mode ? 'on' : ''} aria-pressed={s.mode === mode} data-testid={`lt-mode-${mode}`} disabled={s.closing || mode === 'compare' && s.entries.length < 2} onClick={() => setMode(mode)}>{modeLabel(mode)}</button>)}
+            {(['desk', 'grid', 'single', 'compare', 'roll', 'library'] as ReviewMode[]).map((mode) => <button key={mode} className={s.mode === mode ? 'on' : ''} aria-pressed={s.mode === mode} data-testid={`lt-mode-${mode}`} disabled={s.closing || mode === 'compare' && visibleEntries.length < 2} onClick={() => setMode(mode)}>{modeLabel(mode)}</button>)}
           </nav>
           <div className="lt-header-actions">
             <button className="lt-button" onClick={() => setImmersive(!immersive)}>{tz('Hide tools', '隐藏工具')} <kbd>I</kbd></button>
@@ -233,12 +267,13 @@ function LighttableBody() {
           </div>
         </header>
         <div className="lt-toolbar">
-          <div><strong>{s.entries.length}</strong> {tz('photos', '张照片')}<span className="lt-divider">/</span><span className="lt-kept">✓ {kept.length} {tz('kept', '已保留')}</span></div>
+          {s.mode !== 'library' && <label>{tz('Selection flag','选片标记')} <select data-testid="lt-flag-filter" value={s.filter} onChange={e => lighttableStore.getState().setFilter(e.target.value as Decision | 'all')}><option value="all">{tz('All','全部')}</option><option value="keep">{decisionLabel('keep')}</option><option value="reject">{decisionLabel('reject')}</option><option value="unmarked">{decisionLabel('unmarked')}</option></select></label>}
+          <div><strong>{visibleEntries.length}{s.filter !== 'all' && ' / ' + s.entries.length}</strong> {tz('photos', '张照片')}<span className="lt-divider">/</span><span className="lt-kept">✓ {kept} {tz('kept', '已保留')}</span></div>
           {detail ? <div className="lt-view-options">
-            <label>{tz('Preview', '预览')} <select data-testid="lt-source" value={developed ? 'developed' : 'camera'} onChange={(e) => setDeveloped(e.target.value === 'developed')}>
+            <label>{tz('Preview', '预览')} <select disabled={readOnly} data-testid="lt-source" value={developed ? 'developed' : 'camera'} onChange={(e) => setDeveloped(e.target.value === 'developed')}>
               <option value="camera">{tz('Fast original', '快速原片')}</option><option value="developed">{tz('Developed look', '显影效果')}</option></select></label>
             <button className="lt-button" onClick={() => { setView(FIT_VIEW); setReferenceView(FIT_VIEW); }}>{tz('Fit', '适合窗口')}</button><span className="lt-zoom" data-testid="lt-zoom">{view.scale.toFixed(1)}×</span>
-            {s.mode === 'compare' && <><label><input type="checkbox" checked={sync} onChange={(e) => setSync(e.target.checked)} /> {tz('Sync zoom / pan', '同步缩放／平移')}</label><button className="lt-button" onClick={() => lighttableStore.getState().pin()}>{tz('Pin current on left', '当前照片固定到左侧')}</button></>}
+            {s.mode === 'compare' && <><label><input type="checkbox" checked={sync} onChange={e => { if (!e.target.checked) setReferenceView(view); setSync(e.target.checked); }} /> {tz('Sync zoom / pan', '同步缩放／平移')}</label><button className="lt-button" onClick={() => lighttableStore.getState().pin()}>{tz('Pin current on left', '当前照片固定到左侧')}</button></>}
           </div> : <span className="lt-preview-note">{s.mode === 'desk' ? tz('A lightbox for your films · arrange, illuminate and inspect', '把胶片放上灯箱，摆放、点亮、放大查看') : tz('Fast original previews · double-click to inspect', '快速原片预览 · 双击查看单张')}</span>}
           <span className="lt-save-status" role="status">{s.saving ? tz('Saving marks…', '正在保存标记…') : s.dirty ? tz('Marks not saved', '标记尚未保存') : s.ready ? tz('Marks saved locally', '标记已保存在本机') : tz('Loading marks…', '正在加载标记…')}</span>
         </div>
@@ -247,22 +282,27 @@ function LighttableBody() {
           if (!s.ready) { const entries = s.entries, current = s.current; void lighttableStore.getState().close().then((closed) => { if (closed) void lighttableStore.getState().start(entries, current); }); }
           else void lighttableStore.getState().flush(); setNotice('');
         }}>{tz('Retry', '重试')}</button></div>}
+        {readOnly && <div className="lt-preview-note" data-testid="export-cached-browsing">{tz('Export browsing · cached previews only. Photo edits and catalogue changes are locked; close and reopen after export to resume.', '导出期间观片 · 仅显示已缓存预览。调色和图库修改已锁定；导出完成后关闭并重新进入可恢复。')}</div>}
         <div className="lt-stage" data-testid="lt-stage">
-          {s.mode === 'library' ? <LibraryView entries={s.entries} images={images} onReview={(files) => lighttableStore.getState().reviewRange(files)} /> : s.mode === 'desk' ? <FilmDesk ref={desk} files={s.entries} images={images} developed={developed} onDeveloped={setDeveloped} /> : s.mode === 'grid' ? <ContactSheet files={s.entries} images={images} /> : s.mode === 'roll' ? <FilmRoll files={s.entries} images={images} large /> :
+          {s.mode !== 'library' && !visibleEntries.length ? <div className="lt-empty">
+            <strong>{tz('No photos match this filter', '当前筛选下没有照片')}</strong>
+            {s.filter !== 'all' && <button className="lt-button" onClick={() => s.setFilter('all')}>{tz('Show all photos', '显示全部照片')}</button>}
+          </div> : s.mode === 'library' ? <LibraryView readOnly={readOnly} entries={s.entries} images={images} onReview={(files) => lighttableStore.getState().reviewRange(files)} /> : s.mode === 'desk' ? <FilmDesk ref={desk} files={visibleEntries} images={images} developed={developed} onDeveloped={setDeveloped} /> : s.mode === 'grid' ? <ContactSheet files={visibleEntries} images={images} /> : s.mode === 'roll' ? <FilmRoll files={visibleEntries} images={images} large /> :
             <div className={`lt-details ${s.mode === 'compare' ? 'is-pair' : ''}`}>
-              {s.mode === 'compare' && reference && <Detail key={`left:${reference.path}`} file={reference} images={images} developed={developed} view={sync ? view : referenceView} onView={sync ? setView : setReferenceView} active={false} onActive={() => {}} />}
-              {current && <Detail key={`right:${current.path}`} file={current} images={images} developed={developed} view={view} onView={setView} active onActive={() => {}} />}
+              {s.mode === 'compare' && reference && <Detail key={`left:${reference.path}`} file={reference} images={images} developed={developed} view={sync ? view : referenceView} onView={sync ? setView : setReferenceView} active={false} paired />}
+              {current && <Detail key={`right:${current.path}`} file={current} images={images} developed={developed} view={view} onView={setView} active paired={s.mode === 'compare'} />}
             </div>}
         </div>
         {s.mode !== 'library' && <div className="lt-review-tools">
-          <div className="lt-navigation"><button className="lt-button" onClick={() => s.navigate(-1)} aria-label={tz('Previous photo', '上一张')}>←</button><span>{s.entries.findIndex((f) => f.path === s.current) + 1} / {s.entries.length}</span><button className="lt-button" onClick={() => s.navigate(1)} aria-label={tz('Next photo', '下一张')}>→</button></div>
-          <div className="lt-mark-actions">{(['keep', 'reject', 'unmarked'] as Decision[]).map((mark, index) => <button key={mark} data-testid={`lt-mark-${mark}`} className={`lt-button lt-mark-${mark} ${current && (s.marks[reviewKey(current)] ?? 'unmarked') === mark ? 'on' : ''}`} disabled={!s.ready || s.closing} onClick={() => s.mark(mark)}>{decisionLabel(mark)} <kbd>{['P', 'X', 'U'][index]}</kbd></button>)}
-            <button className="lt-button" disabled={!s.undo.length || s.closing} onClick={s.undoMark} title="Ctrl+Z">{tz('Undo mark', '撤销标记')}</button><button className="lt-button" disabled={!s.redo.length || s.closing} onClick={s.redoMark} title="Ctrl+Shift+Z">{tz('Redo', '重做')}</button></div>
-          <div className="lt-edit-actions"><button className="lt-button" disabled={!kept.length || s.closing} onClick={() => void close(false, true)}>{tz('Select kept & return', '选中保留照片并返回')}</button><button className="lt-button lt-primary" disabled={!current || s.closing} data-testid="lt-edit" onClick={() => void close(true)}>{tz('Edit this photo', '编辑这张照片')}</button></div>
+          <div className="lt-navigation"><button className="lt-button" onClick={() => s.navigate(-1)} aria-label={tz('Previous photo', '上一张')} disabled={!previous}><ChevronLeft /></button><span>{index + 1} / {visibleEntries.length}</span><button className="lt-button" onClick={() => s.navigate(1)} aria-label={tz('Next photo', '下一张')} disabled={!next}><ChevronRight /></button></div>
+          <div className="lt-mark-actions">{(['keep', 'reject', 'unmarked'] as Decision[]).map((mark, index) => <button key={mark} data-testid={`lt-mark-${mark}`} className={`lt-button lt-mark-${mark} ${current && (s.marks[reviewKey(current)] ?? 'unmarked') === mark ? 'on' : ''}`} disabled={readOnly || !s.ready || !current || s.closing} onClick={() => s.mark(mark)}>{decisionLabel(mark)} <kbd>{['P', 'X', 'U'][index]}</kbd></button>)}
+            <button className="lt-button" disabled={readOnly || !s.undo.length || s.closing} onClick={s.undoMark} title="Ctrl+Z">{tz('Undo mark', '撤销标记')}</button><button className="lt-button" disabled={readOnly || !s.redo.length || s.closing} onClick={s.redoMark} title="Ctrl+Shift+Z">{tz('Redo', '重做')}</button></div>
+          <div className="lt-edit-actions"><button className="lt-button" disabled={readOnly || !kept || s.closing} onClick={() => void close(false, true)}>{tz('Select kept & return', '选中保留照片并返回')}</button><button className="lt-button lt-primary" disabled={readOnly || !current || s.closing} data-testid="lt-edit" onClick={() => void close(true)}>{tz('Edit this photo', '编辑这张照片')}</button></div>
         </div>}
-        {detail && <FilmRoll files={s.entries} images={images} />}
+        {detail && <FilmRoll files={visibleEntries} images={images} />}
         <footer className="lt-footer"><p id="lt-help">{detail ? tz('Wheel: zoom · drag: pan · preview up to 2048 px · open editor for original detail', '滚轮缩放 · 拖动平移 · 预览长边最高 2048 像素 · 原始细节请进入编辑器') : s.mode === 'desk' ? tz('V loupe · L lamp · 0 fit · D desk · P keep · X reject · detail up to 2048 px', 'V 放大镜 · L 台灯 · 0 全台 · D 台面 · P 保留 · X 排除 · 细节预览最高 2048 像素') : tz('P keep · X reject · U unmark · D desk · G sheet · E single · C compare · R roll', 'P 保留 · X 排除 · U 取消标记 · D 台面 · G 接触表 · E 单张 · C 双图 · R 胶卷')}{' · '}{tz('Review marks do not change photo edits.', '选片标记不改变调色。')}</p></footer>
         {immersive && <button className="lt-show-tools lt-button" onClick={() => setImmersive(false)}>{tz('Show tools', '显示工具')} <kbd>I / Esc</kbd></button>}
+        <ExportTaskStatus inReview />
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>;

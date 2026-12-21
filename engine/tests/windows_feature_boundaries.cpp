@@ -53,29 +53,18 @@ int main(int argc, char** argv) {
         render(engine.get(), session.get());
         const std::string before = params(session.get());
 
-        struct Feature { const char* key; const char* label; };
-        const std::array<Feature, 1> features{{
-            {"contrast_mask_active", "contrast mask"},
-        }};
-        for (const Feature& feature : features) {
-            // Include a supported change to catch partial application before
-            // the unsupported field is rejected.
-            const std::string delta = std::string("{\"") + feature.key +
-                                      "\":true,\"print_exposure\":1.25}";
-            const spk_status status = spk_set_params(session.get(), delta.c_str(), nullptr);
-            const std::string error = spk_last_error(engine.get());
-            require(status == SPK_ERR_USER && error.find(feature.label) != std::string::npos &&
-                    error.find("Windows Vulkan backend") != std::string::npos,
-                    std::string("unclear feature refusal: ") + feature.key + ": " + error);
-            require(params(session.get()) == before, std::string("refused delta mutated params: ") + feature.key);
-            render(engine.get(), session.get());
-
-            spk_session* rejected = spk_open(engine.get(), &input, delta.c_str(), nullptr);
-            const std::string open_error = spk_last_error(engine.get());
-            if (rejected) spk_session_release(rejected);
-            require(!rejected && open_error.find(feature.label) != std::string::npos,
-                    std::string("open accepted an unported effect: ") + feature.key);
-        }
+        require(spk_set_params(session.get(), "{\"contrast_mask_active\":true,\"contrast_mask_highlights\":1}", nullptr)==SPK_OK,
+                "portable contrast mask must be accepted");
+        render(engine.get(),session.get());
+        require(spk_set_params(session.get(), "{\"contrast_mask_active\":false,\"contrast_mask_highlights\":0}", nullptr)==SPK_OK,
+                "contrast mask reset failed");
+        require(params(session.get())==before,"contrast mask reset did not restore params");
+        const char* invalid="{\"lens_loca_sign\":\"invalid\",\"print_exposure\":1.25}";
+        require(spk_set_params(session.get(),invalid,nullptr)==SPK_ERR_USER,"invalid optical enum was accepted");
+        require(params(session.get())==before,"refused optical delta partially mutated params");
+        spk_session* rejected=spk_open(engine.get(),&input,invalid,nullptr);
+        if(rejected)spk_session_release(rejected);
+        require(!rejected,"open accepted an invalid optical enum");
 
         spk_result di{};
         char* di_json = nullptr;

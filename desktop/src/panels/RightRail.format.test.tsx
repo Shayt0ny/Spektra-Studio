@@ -37,6 +37,15 @@ it('only allows a custom frame side length to be typed', async () => {
   expect(field().value).toBe('42.0');
 });
 
+it('offers only the existing grain controls without the experimental model', async () => {
+  expect(button('grain-model')).toBeNull();
+  expect(div.textContent).toContain('Density diffusion');
+  expect(div.textContent).not.toContain('Scan softness');
+  expect(sessionStore.getState().sidecar.params.effects.grain).toBe(1);
+  await act(async () => setParams((p) => ({ ...p, grainActive: false })));
+  expect(div.querySelector('[data-testid=grain-blur]')!.classList.contains('disabled')).toBe(true);
+});
+
 it('shows the active film gate, locks its controls, and restores the stored custom frame', async () => {
   await act(async () => setParams((p) => ({ ...p, filmFrame: 'Custom', filmSide: 'long', sideLengthMM: 42,
     filmEdge: { ...p.filmEdge, active: true, format: '120_6x7' } })));

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import stockData from '../../../modern_UI/Spektrafilm/Spektrafilm/Resources/StockCatalog.json';
 import schema from '../../mock-host/schema-fields.json';
 import { StockCatalog } from './stocks';
-import { ALL_FEATURES, FILM_PARAMS_DEFAULT, delta, fullDelta, normalizeStockPair } from './params';
+import { ALL_FEATURES, FILM_PARAMS_DEFAULT, decodeFilmParams, delta, fullDelta, normalizeStockPair } from './params';
 
 const silverPaper = 'ilford_multigrade_iv_rc';
 const films = [
@@ -13,9 +13,32 @@ const catalog = new StockCatalog(stockData.stocks);
 const mono = (filmStock: string = films[0][0]) => ({ ...structuredClone(FILM_PARAMS_DEFAULT), filmStock, printStock: silverPaper });
 
 describe('the released black-and-white catalogue and wire', () => {
-  it('offers the four silver films separately, each on the declared silver paper', () => {
-    expect(catalog.filmGroups().find((g) => g.title === 'Black & White')?.films.map((s) => s.id).sort()).toEqual(films.map(([id]) => id).sort());
-    for (const [id] of films) {
+  it('keeps neutral grade 2 and exposes soft/hard and half-grade printing settings', () => {
+    expect(fullDelta(mono(),ALL_FEATURES,catalog)).toMatchObject({m_filter_neutral:0,y_filter_neutral:68,print_exposure:1});
+    expect(fullDelta({...mono(),paperGrade:-1},ALL_FEATURES,catalog)).toMatchObject({m_filter_neutral:0,y_filter_neutral:199,print_exposure:.5323});
+    const half=fullDelta({...mono(),paperGrade:4.5},ALL_FEATURES,catalog);
+    expect(half).toMatchObject({m_filter_neutral:95.4,y_filter_neutral:0});
+    expect(half.print_exposure).toBeCloseTo(1.34235,12);
+    expect(decodeFilmParams({paperGrade:NaN}).paperGrade).toBe(2);
+    expect(decodeFilmParams({paperGrade:99}).paperGrade).toBe(5);
+  });
+  it('does not leak a paper-grade exposure into film scans, DI or colour paper', () => {
+    for(const patch of [{scanFilm:true},{digitalIntermediate:true},{printStock:FILM_PARAMS_DEFAULT.printStock}]){
+      const a={...mono(),...patch,paperGrade:2},b={...a,paperGrade:5};
+      expect(fullDelta(b,ALL_FEATURES,catalog)).toEqual(fullDelta(a,ALL_FEATURES,catalog));
+    }
+    // Grade edits are print-side only, so an existing negative can be reused.
+    expect([...delta({...mono(),paperGrade:5},mono(),ALL_FEATURES,catalog).layers]).toEqual(['print']);
+  });
+  it('maps grade 4 to the paper filter/exposure pack rather than the fixed grade-2 pack', () => {
+    const p=Object.assign(mono(),{paperGrade:4});
+    expect(fullDelta(p,ALL_FEATURES,catalog)).toMatchObject({m_filter_neutral:39.1,y_filter_neutral:0,print_exposure:1.334});
+  });
+  it('offers all eighteen silver films separately, retaining the four established profiles', () => {
+    const monochrome=catalog.filmGroups().find(g=>g.title==='Black & White')!.films;
+    expect(monochrome).toHaveLength(18);
+    expect(monochrome.map(s=>s.id)).toEqual(expect.arrayContaining(films.map(([id])=>id)));
+    for (const {id} of monochrome) {
       expect(catalog.stock(id)?.targetPrint).toBe(silverPaper);
       expect(catalog.canPrint(id, silverPaper)).toBe(true);
       expect(catalog.canPrint(id, FILM_PARAMS_DEFAULT.printStock)).toBe(false);

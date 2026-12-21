@@ -11,6 +11,10 @@ const app=resolve(process.argv.slice(2).find(a=>!a.startsWith('--'))??join(deskt
 const out=join(app,'agents');mkdirSync(out,{recursive:true});
 await build({entryPoints:[join(desktop,'agent/main.ts')],outfile:join(out,'agent.mjs'),bundle:true,platform:'node',format:'esm',target:'node22',
   tsconfig:join(desktop,'tsconfig.base.json'),plugins:[{name:'headless-adapters',setup(b){
+    b.onResolve({filter:/^\.\.\/state\/styleLibrary$/},args=>{
+      if(!args.importer.replaceAll('\\','/').includes('/src/export/'))return;
+      return{path:join(desktop,'agent','newPhotoDefaults.ts')};
+    });
     b.onResolve({filter:/^(\.\.\/platform|\.\.\/host\/client)$/},args=>{
       if(!args.importer.replaceAll('\\','/').includes('/src/export/'))return;
       return{path:join(desktop,'agent',args.path.endsWith('client')?'host.ts':'platform.ts')};
@@ -18,7 +22,9 @@ await build({entryPoints:[join(desktop,'agent/main.ts')],outfile:join(out,'agent
   }}]});
 // Packaging stages the CLI before Tauri's web build generates public/assets.
 // Read the tracked source so clean builds work and stale web assets cannot ship.
-cpSync(resolve(desktop,'../modern_UI/Spektrafilm/Spektrafilm/Resources/StockCatalog.json'),join(out,'StockCatalog.json'));
+const ordinary=JSON.parse(readFileSync(resolve(desktop,'../modern_UI/Spektrafilm/Spektrafilm/Resources/StockCatalog.json'),'utf8'));
+const studies=JSON.parse(readFileSync(resolve(desktop,'../engine/resources_research/catalog.json'),'utf8'));
+writeFileSync(join(out,'StockCatalog.json'),JSON.stringify({stocks:[...ordinary.stocks,...studies.stocks]}));
 // --target=win32 stages a Windows runtime from another OS (the macOS cross build of the
 // installer): the executable cannot be run here, so it is identified by the SHA-256 the
 // Node project publishes for it (https://nodejs.org/dist/v24.19.0/SHASUMS256.txt).

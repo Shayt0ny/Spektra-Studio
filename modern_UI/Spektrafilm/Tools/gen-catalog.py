@@ -92,7 +92,20 @@ def main() -> None:
         if "derived_from" in doc:
             # An alias (CineStill 800T): the base's info with the alias's own
             # keys over it, as the engine's `load_profile` reads it.
-            info = {**json.loads((PROFILES / f"{doc['derived_from']}.json").read_text())["info"], **info}
+            seen = {path.stem}
+            parent = doc
+            inherited = {}
+            while "derived_from" in parent:
+                base = parent["derived_from"]
+                if base in seen:
+                    raise ValueError(f"cyclic profile alias: {path.stem}")
+                seen.add(base)
+                base_path = PROFILES / f"{base}.json"
+                if not base_path.exists():
+                    base_path = PRODUCT_PROFILES / f"{base}.json"
+                parent = json.loads(base_path.read_text(encoding="utf-8"))
+                inherited = {**parent["info"], **inherited}
+            info = {**inherited, **info}
         sid = path.stem
         cover = None
         if sid in COVERS:

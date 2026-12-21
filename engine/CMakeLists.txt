@@ -17,6 +17,14 @@
 # selected by SPK_VULKAN_BACKEND, so the Mac can grade Vulkan against Metal on
 # identical input. Off Apple nothing changes.
 option(SPEKTRALAB_VULKAN_ON_APPLE "Build the Vulkan backend on macOS (MoltenVK), for parity tests" OFF)
+option(SPEKTRALAB_EXPERIMENTAL_5219 "Build the independent 5219 research experiment" OFF)
+option(SPEKTRALAB_EXPERIMENTAL_CPU_PRINT_LUT65 "Build the opt-in CPU 65-cubic print approximation" OFF)
+if(SPEKTRALAB_EXPERIMENTAL_CPU_PRINT_LUT65)
+    add_compile_definitions(SPK_EXPERIMENTAL_CPU_PRINT_LUT65=1)
+endif()
+if(SPEKTRALAB_EXPERIMENTAL_5219)
+    add_compile_definitions(SPK_EXPERIMENTAL_5219=1)
+endif()
 if(NOT APPLE OR SPEKTRALAB_VULKAN_ON_APPLE)
     set(SPEKTRALAB_PORTABLE_BACKEND ON)
     add_compile_definitions(SPK_VULKAN_BACKEND=1)
@@ -32,6 +40,11 @@ add_library(spektralab_core STATIC
     src/core/digital_intermediate.cpp
     src/core/hanatos.cpp
     src/core/json.cpp
+    src/core/diffusion_psf.cpp
+    src/core/hdr_curves.cpp
+    src/core/minilab.cpp
+    src/core/negative_hue.cpp
+    src/core/scan_hdr.cpp
     src/core/latitude_fit.cpp
     src/core/numeric.cpp
     src/core/params.cpp
@@ -65,7 +78,9 @@ if(NOT SPEKTRALAB_PORTABLE_BACKEND)
         src/pipeline/contrast_mask.cpp src/pipeline/overscan.cpp)
 else()
     target_sources(spektralab_pipeline PRIVATE src/pipeline/windows_unported.cpp src/pipeline/view_process.cpp
-        src/pipeline/overscan.cpp src/pipeline/imprint_raster.cpp)
+        src/pipeline/overscan.cpp src/pipeline/imprint_raster.cpp
+        src/pipeline/edge_raster.cpp src/pipeline/lens.cpp src/pipeline/scene_layers.cpp
+        src/pipeline/contrast_mask.cpp src/pipeline/disk_checkpoint.cpp)
     include(cmake/ImprintFonts.cmake)
 endif()
 target_link_libraries(spektralab_pipeline PRIVATE spektralab_core)
@@ -138,9 +153,10 @@ if(SPEKTRALAB_PORTABLE_BACKEND)
             spk_affine3 spk_tc_b spk_lut2d_cubic spk_sep_fir_acc spk_iir_df_acc
             spk_lincomb3 spk_log10_guarded spk_curves
             spk_couplers_correction spk_spectral_epilogue
-            spk_print_exposure spk_cam16ucs_compress
+            spk_print_exposure spk_enlarger_blur_io spk_cam16ucs_compress
             spk_cctf_encode_matrix spk_to_rgba16
-            spk_view_grade spk_view_grade_float spk_view_grade_di spk_view_geometry spk_view_pack spk_view_cam16 spk_view_pair
+            spk_view_grade spk_view_grade_float spk_view_grade_di spk_view_geometry spk_view_pack spk_view_cam16 spk_view_pair spk_view_local_masks spk_view_film_mix spk_view_detail
+              spk_view_grain_chroma spk_view_instant_paper spk_view_cast spk_view_creative_lut
             spk_grain_layers spk_grain_layer_one spk_grain_simple
             spk_lognormal_field spk_rng_probe spk_mul spk_glare_add
             spk_reduce_max spk_boost spk_highlight_headroom spk_bw_correct spk_edr spk_cctf_decode
@@ -148,6 +164,16 @@ if(SPEKTRALAB_PORTABLE_BACKEND)
             spk_lut3d_trilinear spk_di_normalise spk_di_encode spk_scene_latitude
             spk_overscan_canvas spk_overscan_add_mask spk_overscan_film_present spk_overscan_light
             CACHE INTERNAL "")
+        if(SPEKTRALAB_EXPERIMENTAL_5219)
+            list(APPEND SPEKTRALAB_VULKAN_KERNELS spk_divere_invert)
+        else()
+            file(REMOVE "${vulkan_shader_dir}/spk_divere_invert.spv")
+        endif()
+        list(APPEND SPEKTRALAB_VULKAN_KERNELS
+            spk_affine3 spk_boost spk_bw_correct spk_cam16ucs_compress spk_cctf_decode spk_cctf_encode_matrix spk_couplers_correction spk_curves spk_di_encode spk_di_normalise spk_edr spk_edr_weighted spk_enlarger_blur_io spk_geometry_resample_df spk_glare_add spk_grain_film spk_grain_layers spk_grain_layer_one spk_grain_simple spk_highlight_headroom spk_iir_df_acc spk_leak_frame spk_lens_cctf_encode spk_lens_down2 spk_lens_gauss_1d spk_lens_line spk_lens_loca_mix spk_lens_loca_share spk_lens_mix spk_lens_pyr_down spk_lens_pyr_down0 spk_lens_pyr_out spk_lens_pyr_up spk_lens_rows_put spk_lens_splat spk_lens_tca spk_lincomb3 spk_log10_guarded spk_lognormal_field spk_lut2d_cubic spk_lut3d_trilinear spk_mask_epilogue spk_mask_reduce spk_math_probe spk_matmul3 spk_minilab spk_mul spk_negative_hue spk_overscan_add_mask spk_overscan_canvas spk_overscan_film_present spk_overscan_light spk_overscan_picture_weight spk_print_exposure spk_reduce_max spk_rng_probe spk_scan_hdr_expand spk_scene_curve spk_scene_latitude spk_scene_layers spk_sep_fir_acc spk_spectral_epilogue spk_split_probe spk_stride_sample spk_take_rgb spk_tc_b spk_to_rgba16 spk_view_cam16 spk_view_cast spk_view_creative_lut spk_view_detail spk_view_film_mix spk_view_geometry spk_view_grade spk_view_grade_di spk_view_grade_float spk_view_grain_chroma spk_view_instant_paper spk_view_local_masks spk_view_pack spk_view_pair spk_zoom_bilinear_mirror
+        )
+        list(APPEND SPEKTRALAB_VULKAN_KERNELS spk_watermark)
+        list(REMOVE_DUPLICATES SPEKTRALAB_VULKAN_KERNELS)
         set(vulkan_spirv)
         file(GLOB vulkan_includes "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/vulkan/*.glsl")
         foreach(kernel ${SPEKTRALAB_VULKAN_KERNELS})
@@ -166,11 +192,25 @@ if(SPEKTRALAB_PORTABLE_BACKEND)
         add_custom_target(spektralab_vulkan_resources
             COMMAND "${CMAKE_COMMAND}" -E copy_directory
                     "${CMAKE_CURRENT_SOURCE_DIR}/resources" "${vulkan_resource_dir}"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/resources_product/neutral_print_filters_colour.json" "${vulkan_resource_dir}/neutral_print_filters_colour.json"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/resources_product/Upstream-profiles-20261122-NOTICE.md" "${vulkan_resource_dir}/Upstream-profiles-20261122-NOTICE.md"
             # Product profiles overlay only the staged directory. Upstream
             # measurement arrays stay intact; inherited paper EDR additions
             # are documented separately in Profiles-and-LUTs-CHANGELOG.txt.
             COMMAND "${CMAKE_COMMAND}" -E copy_directory
                     "${CMAKE_CURRENT_SOURCE_DIR}/resources_product/profiles" "${vulkan_resource_dir}/profiles"
+            COMMAND "${CMAKE_COMMAND}" -E copy_directory
+                    "${CMAKE_CURRENT_SOURCE_DIR}/resources_research/profiles" "${vulkan_resource_dir}/profiles"
+            # copy_directory overlays without removing retired profile files.
+            COMMAND "${CMAKE_COMMAND}" -E rm -f
+                    "${vulkan_resource_dir}/profiles/research_ilford_fb_warmtone.json"
+                    "${vulkan_resource_dir}/profiles/research_ilford_art_300.json"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/resources_research/NOTICE.md" "${vulkan_resource_dir}/Research-materials-NOTICE.md"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/resources_research/spatial_response.json" "${vulkan_resource_dir}/Research-spatial-response.json"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
                     "${CMAKE_CURRENT_SOURCE_DIR}/resources_product/NOTICE.md" "${vulkan_resource_dir}/Product-profiles-NOTICE.md"
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -188,8 +228,26 @@ if(SPEKTRALAB_PORTABLE_BACKEND)
             DEPENDS ${vulkan_spirv}
             VERBATIM)
 
+        find_program(SPK_NODE_EXECUTABLE node REQUIRED)
+        file(GLOB cpu64_shader_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/vulkan/*.comp" "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/vulkan/*.glsl")
+        set(cpu64_generated "${CMAKE_CURRENT_BINARY_DIR}/cpu64/cpu64_kernels.hpp")
+        add_custom_command(OUTPUT "${cpu64_generated}"
+            COMMAND "${SPK_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_cpu64.mjs"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/vulkan" "${cpu64_generated}"
+            DEPENDS tools/generate_cpu64.mjs src/shaders/cpu64/lens_pyr_out.glsl ${cpu64_shader_sources} VERBATIM)
+        add_library(spektralab_cpu64 OBJECT src/gpu/cpu64_gpu.cpp "${cpu64_generated}")
+        target_compile_features(spektralab_cpu64 PUBLIC cxx_std_20)
+        target_include_directories(spektralab_cpu64 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/cpu64")
+        set_target_properties(spektralab_cpu64 PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        if(MSVC)
+            target_compile_options(spektralab_cpu64 PRIVATE /fp:strict)
+        else()
+            target_compile_options(spektralab_cpu64 PRIVATE -fno-fast-math -ffp-contract=off)
+        endif()
+
         add_library(spektralab_engine STATIC
             $<TARGET_OBJECTS:spektralab_pipeline>
+            $<TARGET_OBJECTS:spektralab_cpu64>
             src/gpu/vulkan_gpu.cpp)
         target_compile_features(spektralab_engine PUBLIC cxx_std_20)
         target_include_directories(spektralab_engine PRIVATE
@@ -289,7 +347,7 @@ if(SPEKTRALAB_PORTABLE_BACKEND)
         if(SPEKTRALAB_BUILD_TEST_DLL)
             # Compile the same pipeline/core as the static engine. Export only
             # the public C boundary; callers never free DLL allocations themselves.
-            set(shared_sources $<TARGET_OBJECTS:spektralab_pipeline> src/gpu/vulkan_gpu.cpp)
+            set(shared_sources $<TARGET_OBJECTS:spektralab_pipeline> $<TARGET_OBJECTS:spektralab_cpu64> src/gpu/vulkan_gpu.cpp)
             if(WIN32)
                 list(APPEND shared_sources windows_exports.def)
             endif()
@@ -308,6 +366,34 @@ if(SPEKTRALAB_PORTABLE_BACKEND)
         endif()
 
         if(BUILD_TESTING)
+            add_executable(spk_cpu64_precision tests/cpu64_precision.cpp $<TARGET_OBJECTS:spektralab_cpu64>)
+            target_include_directories(spk_cpu64_precision PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+            target_compile_features(spk_cpu64_precision PRIVATE cxx_std_20)
+            target_link_libraries(spk_cpu64_precision PRIVATE spektralab_core)
+            add_test(NAME spk_cpu64_precision COMMAND spk_cpu64_precision)
+            add_executable(spk_cpu64_workers tests/cpu64_workers.cpp)
+            target_include_directories(spk_cpu64_workers PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+            target_compile_features(spk_cpu64_workers PRIVATE cxx_std_20)
+            add_test(NAME spk_cpu64_workers COMMAND spk_cpu64_workers)
+            # Explicit experiment, not a product switch or a routine test gate.
+            add_executable(spk_cpu_print_lut65 EXCLUDE_FROM_ALL tests/cpu_print_lut65.cpp)
+            target_compile_features(spk_cpu_print_lut65 PRIVATE cxx_std_20)
+            target_include_directories(spk_cpu_print_lut65 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+            target_link_libraries(spk_cpu_print_lut65 PRIVATE spektralab_engine)
+            add_executable(spk_cpu_print_lut65_unit tests/cpu_print_lut65_unit.cpp)
+            target_compile_features(spk_cpu_print_lut65_unit PRIVATE cxx_std_20)
+            target_include_directories(spk_cpu_print_lut65_unit PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+            add_test(NAME spk_cpu_print_lut65_unit COMMAND spk_cpu_print_lut65_unit)
+            if(WIN32)
+                # Opt-in large synthetic export fixture; never constrain the
+                # app/user's process or run a 24 MP render in a small unit gate.
+                add_executable(spk_cpu64_memory_limit tests/cpu64_memory_limit.cpp)
+                target_compile_features(spk_cpu64_memory_limit PRIVATE cxx_std_17)
+                target_link_libraries(spk_cpu64_memory_limit PRIVATE psapi)
+                if(MINGW)
+                    target_link_options(spk_cpu64_memory_limit PRIVATE -municode -static)
+                endif()
+            endif()
             add_executable(spk_vulkan_smoke tests/gpu_vulkan_smoke.cpp)
             target_include_directories(spk_vulkan_smoke PRIVATE
                 "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -317,7 +403,7 @@ if(SPEKTRALAB_PORTABLE_BACKEND)
             add_test(NAME spk_vulkan_smoke
                 COMMAND spk_vulkan_smoke "${vulkan_resource_dir}")
 
-            foreach(probe grain pointwise resample transfer geometry lut_di view no_film bw scene_latitude overscan pair memory)
+            foreach(probe grain grain_finish pointwise spectral resample transfer device_lost geometry lut_di view decorations no_film bw research_materials instant_paper scene_latitude overscan pair memory paper_morph)
                 add_executable(spk_vulkan_${probe} tests/gpu_vulkan_${probe}.cpp)
                 target_include_directories(spk_vulkan_${probe} PRIVATE
                     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -327,6 +413,11 @@ if(SPEKTRALAB_PORTABLE_BACKEND)
                 add_test(NAME spk_vulkan_${probe}
                     COMMAND spk_vulkan_${probe} "${vulkan_resource_dir}")
             endforeach()
+            add_test(NAME spk_cpu_paper_morph COMMAND spk_vulkan_paper_morph "${vulkan_resource_dir}" --cpu)
+            # The device-loss probe needs Vulkan even if the parent editor was
+            # explicitly launched in CPU64 mode; software Vulkan is valid too.
+            set_tests_properties(spk_vulkan_device_lost PROPERTIES
+                ENVIRONMENT "SPEKTRAFILM_NATIVE_CPU64=0")
             add_executable(spk_vulkan_memory_types tests/gpu_vulkan_memory_types.cpp)
             target_include_directories(spk_vulkan_memory_types PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
             target_link_libraries(spk_vulkan_memory_types PRIVATE spk_volk)
@@ -400,6 +491,13 @@ if(SPEKTRALAB_PORTABLE_BACKEND)
                     COMMAND spk_windows_feature_boundaries "${vulkan_resource_dir}")
 
                 add_executable(spk_render_fixture tests/render_fixture.cpp)
+                add_executable(spk_divere_5219 tests/divere_5219.cpp)
+                target_compile_features(spk_divere_5219 PRIVATE cxx_std_20)
+                target_include_directories(spk_divere_5219 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+                target_link_libraries(spk_divere_5219 PRIVATE spektralab_engine_shared spektralab_core)
+                if(SPEKTRALAB_EXPERIMENTAL_5219)
+                    add_test(NAME spk_divere_5219 COMMAND spk_divere_5219 "${vulkan_resource_dir}")
+                endif()
                 target_compile_features(spk_render_fixture PRIVATE cxx_std_20)
                 target_include_directories(spk_render_fixture PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
                 target_link_libraries(spk_render_fixture PRIVATE spektralab_engine_shared)

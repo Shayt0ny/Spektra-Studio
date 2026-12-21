@@ -285,7 +285,9 @@ bool check_iir(spk::gpu::Gpu* gpu, std::string& error) {
                                     error = detail;
                                     return false;
                                 }
-                                if ((mask & (1u << channel)) == 0 && actual[i] != expected[i]) {
+                                const float inactive_expected=std::string(gpu->working_precision())=="float64"&&accumulate
+                                    ?float(double(accumulator[i])+double(weights[channel])*double(input[i])):expected[i];
+                                if ((mask & (1u << channel)) == 0 && actual[i] != inactive_expected) {
                                     error = "IIR inactive channel changed its copy/accumulate result";
                                     return false;
                                 }
@@ -545,7 +547,9 @@ int main(int argc, char** argv) {
     std::printf("math mode: %s\n", math.c_str());
 
     const bool split = math.find("split product") != std::string::npos;
-    if (!check_fma_vectors(gpu, split, error)) {
+    // Binary32 residual bit patterns belong to the GPU precision contract.
+    // Native binary64 has its own upload/arithmetic/cache precision gate.
+    if (std::string(gpu->working_precision())!="float64"&&!check_fma_vectors(gpu, split, error)) {
         std::fprintf(stderr, "FMA residual: %s\n", error.c_str());
         delete gpu;
         return 1;
@@ -1178,12 +1182,13 @@ int main(int argc, char** argv) {
         delete gpu;
         return 1;
     }
+    const bool cpu64=std::string(gpu->working_precision())=="float64";
     delete gpu;
 
     spk_engine* engine = spk_engine_create(resources.c_str(), nullptr);
     if (!engine) { std::fprintf(stderr, "engine create: %s\n", spk_last_error(nullptr)); return 1; }
     const char* capabilities = spk_capabilities(engine);
-    if (!std::strstr(capabilities, "native-vulkan")) {
+    if (!std::strstr(capabilities, cpu64?"native-cpu-fp64":"native-vulkan")) {
         std::fprintf(stderr, "engine capabilities: %s\n", capabilities);
         spk_engine_destroy(engine);
         return 1;

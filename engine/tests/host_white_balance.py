@@ -6,6 +6,9 @@ from pathlib import Path
 import numpy as np
 from host_smoke import Host
 
+if len(sys.argv) < 4:
+    raise SystemExit("usage: host_white_balance.py HOST RESOURCES RAW [RAW ...]")
+
 host=Host([sys.argv[1],'--resources',sys.argv[2]])
 def call(method,params=None):
     h,px=host.call(method,params)
@@ -14,7 +17,7 @@ def call(method,params=None):
 try:
     call('hello')
     for name in sys.argv[3:]:
-        o,_=call('open',{'path':str(Path(name).resolve()),'params':{'preview_long_edge':800,'grain_active':False}})
+        o,_=call('open',{'path':str(Path(name).resolve()),'params':{'preview_long_edge':800,'grain_active':False,'glare_active':False}})
         assert o['kind']=='raw'
         assert 'as_shot' in o['metadata'], 'missing camera white-balance readout'
         sid=o['session']; request={'session':sid,'tier':'live','format':'rgba8','display':'srgb'}

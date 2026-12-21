@@ -6,34 +6,29 @@
 // is the scale Lightroom, ACR and -- to the extent it is documented -- Core
 // Image's CIRAWFilter use, so a value means roughly what it means on macOS.
 //
-// The camera side is LibRaw's own XYZ->camera matrix (`cam_xyz`, the
-// DNG/Adobe ColorMatrix for D65), applied to the illuminant's XYZ: the
-// neutral's camera response, whose reciprocal is the multiplier set. One
-// matrix, not the DNG SDK's interpolation between two calibration
-// illuminants, so far from D65 the mapping is an approximation; As Shot is
-// computed the same way in reverse, which keeps "As Shot" -> custom with the
-// same numbers a no-op (checked by host_smoke.py).
+// LibRaw's cam_xyz remains the primary mapping. For missing DNG entries,
+// use the file's XYZ-to-camera calibration, interpolating in reciprocal
+// Kelvin if two distinct illuminants are known. As Shot and neutral picking
+// invert the same mapping used for the custom multipliers.
 #pragma once
 
 #include <array>
 #include <string>
 
-class LibRaw;
-namespace spk::io { struct RawMetadata; }
+namespace spk::io { struct RawMetadata; struct WhiteBalanceCalibration; }
 
 namespace spkhost {
 
 void temperature_tint_to_xy(double temperature_k, double tint, double& x, double& y);
 void xy_to_temperature_tint(double x, double y, double& temperature_k, double& tint);
 
-// From an opened LibRaw: the as-shot illuminant, and multipliers for another.
-bool as_shot_temperature_tint(const LibRaw& raw, double& temperature_k, double& tint);
-bool multipliers_for(const LibRaw& raw, double temperature_k, double tint, std::array<float, 4>& mul,
+bool as_shot_temperature_tint(const spk::io::WhiteBalanceCalibration&, const float cam_mul[4],
+                              double& temperature_k, double& tint);
+bool multipliers_for(const spk::io::WhiteBalanceCalibration&, double temperature_k, double tint, std::array<float, 4>& mul,
                      std::string& error);
 
 // Undo only the source decoder's matrix and chosen WB on an unclipped neutral
-// patch. No film/print/postprocess pixels are used. Same single-D65-camera-matrix
-// approximation as multipliers_for(), without reopening or retaining LibRaw.
+// patch. No film/print/postprocess pixels are used.
 bool neutral_temperature_tint(const spk::io::RawMetadata& metadata,
                               const std::array<double, 3>& linear_prophoto,
                               double& temperature_k, double& tint, std::string& error);

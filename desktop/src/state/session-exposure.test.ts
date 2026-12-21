@@ -25,6 +25,40 @@ afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks();
 const state = () => session.sessionStore.getState();
 
 describe('exposure handoff', () => {
+  it('sends film compensation through the shoot wire while preserving metering, decode and Post-Dev', async () => {
+    await session.requestPrint();
+    const before = structuredClone(state().sidecar);
+    session.beginGesture(); session.setCameraExposureCompensation(2);
+    expect(state().sidecar.params).toEqual({ ...before.params, exposureCompensationEV: 2 });
+    await session.requestPrint();
+    expect(fake.params.mock.calls.at(-1)).toEqual(['one', expect.objectContaining({ exposure_compensation_ev: 2 })]);
+    expect(state().sidecar.decode).toEqual(before.decode);
+    expect(state().sidecar.adjustments).toEqual(before.adjustments);
+    expect(decodeSidecar(encodeSidecar(state().sidecar)).params.exposureCompensationEV).toBe(2);
+    session.undo();
+    expect(state().sidecar.params).toEqual(before.params);
+  });
+  it('bounds film compensation independently of large frozen meter readings', () => {
+    session.sessionStore.setState({ sidecar: { ...state().sidecar, params: { ...state().sidecar.params,
+      autoExposure: false, exposureBaselineEV: 12 } } });
+    session.setCameraExposureCompensation(Infinity);
+    expect(state().sidecar.params.exposureCompensationEV).toBe(0);
+    session.setCameraExposureCompensation(20);
+    expect(state().sidecar.params).toMatchObject({ autoExposure: false, exposureBaselineEV: 12, exposureCompensationEV: 8 });
+  });
+  it.each(['average','median'] as const)('retains the %s reading and freezes it when switching to manual exposure', async method => {
+    fake.solve.mockResolvedValue({solved_params:{exposure_compensation_ev:2.75}});
+    session.setCameraMetering(method);
+    await vi.advanceTimersByTimeAsync(0);await session.requestPrint();
+    expect(session.cameraExposureTotal()).toBe(2.75);
+    expect(state().sidecar.params.autoExposureMethod).toBe(method);
+    const automatic=decodeSidecar(encodeSidecar(state().sidecar));
+    expect(automatic.params.autoExposureMethod).toBe(method);
+    session.setCameraMetering('custom');
+    expect(session.cameraExposureTotal()).toBe(2.75);
+    expect(state().sidecar.params).toMatchObject({autoExposure:false,exposureBaselineEV:2.75,exposureCompensationEV:0});
+    expect(decodeSidecar(encodeSidecar(state().sidecar)).params.exposureBaselineEV).toBe(2.75);
+  });
   it('uses the same pre-scene exposure after As Shot and manual re-entry', async () => {
     await session.requestPrint();
     const metered = session.cameraExposureTotal()!;

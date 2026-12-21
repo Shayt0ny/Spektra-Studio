@@ -6,6 +6,7 @@
 // uploads and readbacks in bounded chunks. Every submission completes before returning, so no
 // pooled or staging buffer can be reused while the device still reads it.
 // Command batching and native texture export are subsequent steps.
+// Device-loss refusal adapted from SpektraLab 53299f734aa6 (2026-11-11).
 //
 // Built everywhere but Apple (Windows and Linux), and on macOS only for parity
 // tests (SPEKTRALAB_VULKAN_ON_APPLE, MoltenVK). The Vulkan loader is not
@@ -58,16 +59,48 @@ struct Buffer {
     bool staging = false;
 };
 
+bool test_latch_device_lost(Gpu* gpu, std::string& error);
+
 namespace {
 
 constexpr uint32_t kWorkgroup = 256;
 
 std::string vk_error(const char* operation, VkResult result) {
-    return std::string(operation) + " failed (VkResult " + std::to_string(int(result)) + ")";
+    std::string message = std::string(operation) + " failed (VkResult " + std::to_string(int(result)) + ")";
+    if (result == VK_ERROR_DEVICE_LOST)
+        message += ": the device was lost (GPU reset or driver failure). Further allocation, "
+                   "transfer and rendering are stopped for this backend; cleanup remains available. "
+                   "Recreate the renderer or restart the app before retrying";
+    return message;
 }
 
 struct KernelSpec { const char* name; uint32_t bindings; uint32_t workgroup; };
 constexpr KernelSpec kKernels[] = {
+    {"spk_watermark",5,256},
+    {"spk_edr_weighted", 7, 256},
+    {"spk_leak_frame", 4, 256},
+    {"spk_lens_cctf_encode", 2, 256},
+    {"spk_lens_down2", 3, 256},
+    {"spk_lens_gauss_1d", 4, 256},
+    {"spk_lens_line", 9, 256},
+    {"spk_lens_loca_mix", 5, 256},
+    {"spk_lens_loca_share", 4, 256},
+    {"spk_lens_mix", 7, 256},
+    {"spk_lens_pyr_down", 3, 256},
+    {"spk_lens_pyr_down0", 4, 256},
+    {"spk_lens_pyr_out", 6, 256},
+    {"spk_lens_pyr_up", 4, 256},
+    {"spk_lens_rows_put", 3, 256},
+    {"spk_lens_splat", 3, 256},
+    {"spk_lens_tca", 4, 256},
+    {"spk_mask_epilogue", 8, 256},
+    {"spk_mask_reduce", 7, 256},
+    {"spk_minilab", 13, 256},
+    {"spk_negative_hue", 8, 256},
+    {"spk_overscan_picture_weight", 3, 256},
+    {"spk_scan_hdr_expand", 4, 256},
+    {"spk_scene_curve", 5, 256},
+    {"spk_scene_layers", 13, 256},
     {"spk_math_probe", 2, 1},
     // The portable error-free product, in its own kernel so that neither probe
     // has to change the other's output layout. local_size_x = 1, as
@@ -87,18 +120,27 @@ constexpr KernelSpec kKernels[] = {
     {"spk_couplers_correction", 7, kWorkgroup},
     {"spk_spectral_epilogue", 7, kWorkgroup},
     {"spk_print_exposure", 4, kWorkgroup},
+    {"spk_enlarger_blur_io", 3, kWorkgroup},
     {"spk_cam16ucs_compress", 7, kWorkgroup},
     {"spk_cctf_encode_matrix", 4, kWorkgroup},
     {"spk_to_rgba16", 3, kWorkgroup},
     {"spk_view_grade", 5, kWorkgroup},
+    {"spk_view_film_mix", 6, kWorkgroup},
+    {"spk_view_grain_chroma", 4, kWorkgroup},
+    {"spk_view_instant_paper", 5, kWorkgroup},
+    {"spk_view_detail", 4, kWorkgroup},
+    {"spk_view_cast", 4, kWorkgroup},
+    {"spk_view_creative_lut", 5, kWorkgroup},
     {"spk_view_grade_float", 5, kWorkgroup},
     {"spk_view_grade_di", 6, kWorkgroup},
+    {"spk_view_local_masks", 4, kWorkgroup},
     {"spk_view_geometry", 4, kWorkgroup},
     {"spk_view_pack", 4, kWorkgroup},
     {"spk_view_cam16", 8, kWorkgroup},
     {"spk_grain_layers", 8, kWorkgroup},
     {"spk_grain_layer_one", 8, kWorkgroup},
     {"spk_grain_simple", 5, kWorkgroup},
+    {"spk_grain_film", 5, kWorkgroup},
     {"spk_lognormal_field", 3, kWorkgroup},
     {"spk_rng_probe", 4, kWorkgroup},
     {"spk_mul", 4, kWorkgroup},
@@ -114,6 +156,7 @@ constexpr KernelSpec kKernels[] = {
     {"spk_lut3d_trilinear", 6, kWorkgroup},
     {"spk_di_normalise", 5, kWorkgroup},
     {"spk_di_encode", 4, kWorkgroup},
+    {"spk_divere_invert", 4, kWorkgroup},
     {"spk_scene_latitude", 4, kWorkgroup},
     {"spk_overscan_canvas", 4, kWorkgroup},
     {"spk_overscan_add_mask", 4, kWorkgroup},
@@ -173,7 +216,29 @@ public:
             staging_chunk_bytes_ = size_t(value);
         }
         // volkInitialize is idempotent; it only resolves the loader's entry.
-        VkResult loader = volkInitialize();
+        VkResult loader = VK_SUCCESS;
+#ifdef _WIN32
+        if(const char* cpu=std::getenv("SPEKTRAFILM_CPU_DRIVER");cpu&&*cpu){
+            // A private CPU worker loads its ICD directly. This requires no
+            // installed GPU driver, Vulkan loader, registry edit or system DLL.
+            // CPU and GPU workers are separate processes: volk's function
+            // table must never switch between two loader implementations live.
+            static HMODULE cpu_library=nullptr;static std::string loaded_path;
+            if(cpu_library&&loaded_path!=cpu){error="CPU renderer cannot change while the process is running";return false;}
+            if(!cpu_library){
+                const auto path=spk::file_path(std::string(cpu));
+                if(!path.is_absolute()){error="CPU renderer path must be absolute";return false;}
+                cpu_library=LoadLibraryExW(path.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
+                if(!cpu_library){error="cannot load bundled CPU renderer (Windows error "+std::to_string(GetLastError())+")";return false;}
+                loaded_path=cpu;
+            }
+            const auto address=reinterpret_cast<PFN_vkGetInstanceProcAddr>(GetProcAddress(cpu_library,"vk_icdGetInstanceProcAddr"));
+            if(!address){error="CPU renderer is missing its Vulkan entry point";return false;}
+            volkInitializeCustom(address);
+        }else loader=volkInitialize();
+#else
+        loader=volkInitialize();
+#endif
         if (loader != VK_SUCCESS) {
             error = "no Vulkan loader found (libvulkan.so.1 / vulkan-1.dll); install a GPU driver "
                     "with Vulkan support, or Mesa's lavapipe for a CPU fallback";
@@ -269,6 +334,7 @@ public:
             }
         }
         if (!physical_) { error = "no Vulkan compute queue"; return false; }
+        if(const char* cpu=std::getenv("SPEKTRAFILM_CPU_DRIVER");cpu&&*cpu&&properties_.deviceType!=VK_PHYSICAL_DEVICE_TYPE_CPU){error="the explicit CPU renderer selected a non-CPU device";return false;}
         storage_range_limit_ = properties_.limits.maxStorageBufferRange;
         if (properties_.limits.maxComputeWorkGroupInvocations < kWorkgroup ||
             properties_.limits.maxComputeWorkGroupSize[0] < kWorkgroup ||
@@ -352,8 +418,10 @@ public:
     }
 
     std::string device_name() const override { return properties_.deviceName; }
+    bool is_cpu() const override { return properties_.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU; }
 
     bool check_math_mode(std::string& detail) override {
+        if (!device_usable(detail)) return false;
         if (!math_checked_) {
             math_checked_ = true;
             if (!probe_math_mode(math_detail_)) fused_fma_ = -1;
@@ -415,6 +483,7 @@ public:
             if (exact) {
                 fused_fma_ = 1;
                 detail = "Vulkan probe passed (precise product + fused fma; full shader parity pending)";
+                if(properties_.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU)probe_cpu_storage_range(detail);
                 return true;
             }
             if (strict) {
@@ -515,6 +584,7 @@ public:
         BufferRef out = alloc(bytes, error);
         if (!out) return {};
         std::lock_guard<std::mutex> lock(dispatch_mutex_);
+        if (!device_usable(error)) return {};
         const auto start = diagnostic_start();
         if (!submit_sync([&](VkCommandBuffer command) {
                 device_barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -558,6 +628,7 @@ public:
         // before dereferencing a pointer that might belong to another backend.
         std::lock_guard<std::mutex> dispatch_lock(dispatch_mutex_);
         std::lock_guard<std::mutex> lock(buffers_mutex_);
+        if (device_lost_.load(std::memory_order_acquire)) return false;
         if (!b || std::find(buffers_.begin(), buffers_.end(), b) == buffers_.end()) return false;
         if (b->persistent || b->refs != 1 || b->bytes != bytes || b->requested_bytes != bytes)
             return false;
@@ -602,6 +673,7 @@ public:
         if (!validate_copy(dst, dst_offset, src, src_offset, bytes, error)) return false;
         if (!bytes || (dst == src && dst_offset == src_offset)) return true;
         std::lock_guard<std::mutex> lock(dispatch_mutex_);
+        if (!device_usable(error)) return false;
         const auto start = diagnostic_start();
         if (!submit_sync([&](VkCommandBuffer command) {
                 device_barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -619,9 +691,11 @@ public:
         if (!validate_read(src, src_offset, dst, bytes, error)) return false;
         if (!bytes) return true;
         std::lock_guard<std::mutex> lock(dispatch_mutex_);
+        if (!device_usable(error)) return false;
         const auto start = diagnostic_start();
         if (!ensure_staging(read_staging_, std::min(bytes, staging_chunk_bytes_), true, error)) return false;
         for (size_t offset = 0; offset < bytes;) {
+            if (!device_usable(error)) return false;
             const size_t chunk = std::min(bytes - offset, staging_chunk_bytes_);
             if (!submit_sync([&](VkCommandBuffer command) {
                 device_barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -651,6 +725,7 @@ public:
     bool dispatch(const char* kernel, const std::vector<Arg>& args,
                   size_t n_threads, std::string& error) override {
         if (n_threads == 0) return true;
+        if (!device_usable(error)) return false;
         // Probe kernels must not recurse into the startup gate. A rejected
         // device stays rejected, including low-level callers that dispatch
         // without first calling check_math_mode themselves.
@@ -697,6 +772,7 @@ public:
         }
 
         std::lock_guard<std::mutex> lock(dispatch_mutex_);
+        if (!device_usable(error)) return false;
         ComputePipeline* pipeline = get_pipeline(*spec, error);
         if (!pipeline) return false;
 
@@ -708,7 +784,7 @@ public:
         pool_create.pPoolSizes = &pool_size;
         VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
         VkResult result = vkCreateDescriptorPool(device_, &pool_create, nullptr, &descriptor_pool);
-        if (result != VK_SUCCESS) { error = vk_error("vkCreateDescriptorPool", result); return false; }
+        if (result != VK_SUCCESS) { latch_device_lost(result, "vkCreateDescriptorPool"); error = vk_error("vkCreateDescriptorPool", result); return false; }
         VkDescriptorSetAllocateInfo set_alloc{};
         set_alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
         set_alloc.descriptorPool = descriptor_pool;
@@ -717,6 +793,7 @@ public:
         VkDescriptorSet set = VK_NULL_HANDLE;
         result = vkAllocateDescriptorSets(device_, &set_alloc, &set);
         if (result != VK_SUCCESS) {
+            latch_device_lost(result, "vkAllocateDescriptorSets");
             error = vk_error("vkAllocateDescriptorSets", result);
             vkDestroyDescriptorPool(device_, descriptor_pool, nullptr);
             return false;
@@ -745,9 +822,11 @@ public:
         return submitted;
     }
 
-    bool flush(std::string&) override { return true; }  // dispatch is synchronous for this milestone
+    // Synchronous dispatch leaves no work to flush; loss must still be reported.
+    bool flush(std::string& error) override { return device_usable(error); }
     void* texture(Buffer* buffer, uint32_t width, uint32_t height,
                   uint32_t row_stride_px, std::string& error) override {
+        if (!device_usable(error)) return nullptr;
         if (!buffer || width == 0 || height == 0 || row_stride_px < width ||
             size_t(row_stride_px) * height * 4u * sizeof(uint16_t) != buffer->bytes) {
             error = "invalid Vulkan result buffer";
@@ -853,6 +932,8 @@ public:
     bool take_critical_pressure() override { return critical_pressure_.exchange(false); }
 
 private:
+    friend bool ::spk::gpu::test_latch_device_lost(Gpu* gpu, std::string& error);
+
     using Clock = std::chrono::steady_clock;
     static constexpr size_t kMaxStagingBytes = size_t(64) * 1024 * 1024;
 
@@ -874,10 +955,29 @@ private:
             static_cast<unsigned long long>(read_staging_.allocation_bytes));
     }
 
+    // Publish the complete first diagnosis before the flag. Callers check again
+    // under the allocation/queue locks, so waiting work observes the loss too.
+    // This lock is only acquired after those locks, never the other way round.
+    bool device_usable(std::string& error) const {
+        if (!device_lost_.load(std::memory_order_acquire)) return true;
+        std::lock_guard<std::mutex> lock(device_lost_mutex_);
+        error = device_lost_error_;
+        return false;
+    }
+    void latch_device_lost(VkResult result, const char* operation) {
+        if (result != VK_ERROR_DEVICE_LOST) return;
+        std::lock_guard<std::mutex> lock(device_lost_mutex_);
+        if (!device_lost_.load(std::memory_order_relaxed)) {
+            device_lost_error_ = vk_error(operation, result);
+            device_lost_.store(true, std::memory_order_release);
+        }
+    }
+
     // Caller holds dispatch_mutex_: one queue and command pool, and synchronous
     // completion before any staging allocation or pooled buffer can be reused.
     template <typename Record>
     bool submit_sync(Record&& record, const char* operation, std::string& error) {
+        if (!device_usable(error)) return false;
         VkCommandBufferAllocateInfo allocate_info{};
         allocate_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
         allocate_info.commandPool = command_pool_;
@@ -904,7 +1004,7 @@ private:
             }
             vkFreeCommandBuffers(device_, command_pool_, 1, &command);
         }
-        if (result != VK_SUCCESS) { error = vk_error(operation, result); return false; }
+        if (result != VK_SUCCESS) { latch_device_lost(result, operation); error = vk_error(operation, result); return false; }
         return true;
     }
 
@@ -940,6 +1040,7 @@ private:
     }
 
     bool mapped_range(const Buffer& staging, size_t bytes, bool flush, std::string& error) {
+        if (!device_usable(error)) return false;
         if (staging.memory_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) return true;
         // The entire allocation is mapped at offset zero. Extend the range to
         // nonCoherentAtomSize, or to the allocation end (the allowed exception
@@ -957,6 +1058,7 @@ private:
         const VkResult result = flush ? vkFlushMappedMemoryRanges(device_, 1, &range)
                                       : vkInvalidateMappedMemoryRanges(device_, 1, &range);
         if (result != VK_SUCCESS) {
+            latch_device_lost(result, flush ? "vkFlushMappedMemoryRanges" : "vkInvalidateMappedMemoryRanges");
             error = vk_error(flush ? "vkFlushMappedMemoryRanges" : "vkInvalidateMappedMemoryRanges", result);
             return false;
         }
@@ -983,8 +1085,10 @@ private:
         BufferRef out = allocate(bytes, persistent, error);
         if (!out) return {};
         std::lock_guard<std::mutex> lock(dispatch_mutex_);
+        if (!device_usable(error)) return {};
         if (!ensure_staging(upload_staging_, std::min(bytes, staging_chunk_bytes_), false, error)) return {};
         for (size_t offset = 0; offset < bytes;) {
+            if (!device_usable(error)) return {};
             const size_t chunk = std::min(bytes - offset, staging_chunk_bytes_);
             if (narrow) {
                 float* dst = static_cast<float*>(upload_staging_.mapped);
@@ -1023,6 +1127,7 @@ private:
             return {};
         }
         std::lock_guard<std::mutex> lock(buffers_mutex_);
+        if (!device_usable(error)) return {};
         if (!persistent) {
             // Do not retain a full-resolution plane for a small preview or
             // constant request. Dispatch completion makes zero-ref blocks idle.
@@ -1109,6 +1214,9 @@ private:
     bool create_buffer(Buffer& b, std::string& error, bool staging = false, bool readback = false,
                        bool* memory_pressure = nullptr, bool allow_system_compute = true) {
         if (memory_pressure) *memory_pressure = false;
+        // Allocation can retry after reclaiming OOM buffers; a concurrent
+        // queue failure may have published loss while that reclaim ran.
+        if (!device_usable(error)) return false;
         VkBufferCreateInfo create{};
         create.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         create.size = VkDeviceSize(b.bytes);
@@ -1117,7 +1225,7 @@ private:
                                   VK_BUFFER_USAGE_TRANSFER_DST_BIT);
         create.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         VkResult result = vkCreateBuffer(device_, &create, nullptr, &b.handle);
-        if (result != VK_SUCCESS) { error = vk_error("vkCreateBuffer", result); return false; }
+        if (result != VK_SUCCESS) { latch_device_lost(result, "vkCreateBuffer"); error = vk_error("vkCreateBuffer", result); return false; }
         VkMemoryRequirements requirements{};
         vkGetBufferMemoryRequirements(device_, b.handle, &requirements);
         VkMemoryAllocateInfo allocate_info{};
@@ -1193,7 +1301,7 @@ private:
                 result=vkBindBufferMemory(device_,b.handle,b.memory,0);
                 if(result==VK_SUCCESS && staging) {
                     result=vkMapMemory(device_,b.memory,0,VK_WHOLE_SIZE,0,&b.mapped);
-                    if(result!=VK_SUCCESS){b.mapped=nullptr;error=vk_error("Vulkan staging map",result);
+                    if(result!=VK_SUCCESS){latch_device_lost(result,"Vulkan staging map");b.mapped=nullptr;error=vk_error("Vulkan staging map",result);
                         if(memory_pressure)*memory_pressure=result==VK_ERROR_OUT_OF_HOST_MEMORY||result==VK_ERROR_OUT_OF_DEVICE_MEMORY;
                         destroy_buffer(&b);return false;}
                 }
@@ -1202,6 +1310,7 @@ private:
                 heap_allocated_[candidate.heap].fetch_sub(requirements.size);
                 if(!staging)compute_allocated_.fetch_sub(requirements.size);
             } else b.memory=VK_NULL_HANDLE;
+            latch_device_lost(result,"Vulkan buffer memory");
             allocation_error=vk_error("Vulkan buffer memory",result);
             if(result!=VK_ERROR_OUT_OF_HOST_MEMORY && result!=VK_ERROR_OUT_OF_DEVICE_MEMORY)break;
             // Try another compatible heap; never relabel CPU-only memory or
@@ -1275,7 +1384,7 @@ private:
         shader_create.pCode = code.data();
         VkShaderModule shader = VK_NULL_HANDLE;
         VkResult result = vkCreateShaderModule(device_, &shader_create, nullptr, &shader);
-        if (result != VK_SUCCESS) { error = vk_error("vkCreateShaderModule", result); return nullptr; }
+        if (result != VK_SUCCESS) { latch_device_lost(result, "vkCreateShaderModule"); error = vk_error("vkCreateShaderModule", result); return nullptr; }
 
         ComputePipeline p;
         std::vector<VkDescriptorSetLayoutBinding> bindings(spec.bindings);
@@ -1318,6 +1427,7 @@ private:
         }
         vkDestroyShaderModule(device_, shader, nullptr);
         if (result != VK_SUCCESS) {
+            latch_device_lost(result, "Vulkan compute pipeline");
             error = vk_error("Vulkan compute pipeline", result);
             if (p.pipeline) vkDestroyPipeline(device_, p.pipeline, nullptr);
             if (p.layout) vkDestroyPipelineLayout(device_, p.layout, nullptr);
@@ -1357,6 +1467,9 @@ private:
     Buffer read_staging_;
     size_t staging_chunk_bytes_ = kMaxStagingBytes;
     bool transfer_timings_ = false;
+    std::atomic<bool> device_lost_{false};
+    mutable std::mutex device_lost_mutex_;
+    std::string device_lost_error_;
     std::vector<Buffer*> buffers_;
     PoolAudit audit_;
     size_t frame_high_water_ = 0;
@@ -1366,9 +1479,20 @@ private:
 
 }  // namespace
 
-Gpu* Gpu::create_vulkan(const std::string& shader_dir, std::string& error) {
+// Test-only declaration lives next to the probes, not in the public GPU API.
+bool test_latch_device_lost(Gpu* gpu, std::string& error) {
+    auto* backend = dynamic_cast<VulkanGpu*>(gpu);
+    if (!backend) { error = "not a Vulkan backend"; return false; }
+    backend->latch_device_lost(VK_ERROR_DEVICE_LOST, "injected device loss");
+    return true;
+}
+
+Gpu* Gpu::create_vulkan(const std::string& shader_dir, std::string& error, bool hardware_only) {
+    if(const char* native=std::getenv("SPEKTRAFILM_NATIVE_CPU64");!hardware_only&&native&&std::strcmp(native,"1")==0)
+        return Gpu::create_cpu64(error);
     auto gpu = std::make_unique<VulkanGpu>(shader_dir);
     if (!gpu->initialize(error)) return nullptr;
+    if(hardware_only&&gpu->is_cpu()){error="No hardware GPU is available for output acceleration";return nullptr;}
     return gpu.release();
 }
 

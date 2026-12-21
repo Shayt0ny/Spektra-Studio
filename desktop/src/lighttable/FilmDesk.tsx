@@ -9,7 +9,7 @@ import { lighttableStore, reviewKey, useLighttable } from './review';
 import { useImage, useViewport, type Images } from './preview';
 import type { ReviewImage } from './images';
 import { FilmLoupe } from './FilmLoupe';
-import { DESK_BATCH, deskFit, deskLayout, deskPage, deskScope, deskZoom, filmAngle, filmBounds, filmContains, filmPoint, readDesk, writeDesk, type DeskState, type FilmPiece } from './desk';
+import { DESK_BATCH, deskFit, deskLayout, deskPage, deskScope, deskZoom, filmAngle, filmBounds, filmContains, filmPoint, readDesk, writeDesk, reviewBrightness, type DeskState, type FilmPiece } from './desk';
 import {arrangeFilms,flowStrip,joinFilms,splitFilms,moveFilms,stripMembers,stripBox,transformFilms,scatterFilms,type Arrangement} from './filmStrips';
 import './desk.css';
 
@@ -29,23 +29,20 @@ export const FilmDesk = forwardRef<DeskHandle, Props>(function FilmDesk(props, r
 interface PageProps extends Props { scope: string; start: number; page: number; pages: number; onPage(delta: number): void }
 const DeskPage = forwardRef<DeskHandle, PageProps>(function DeskPage({ files, images, developed, onDeveloped, scope, start, page, pages, onPage }, handle) {
   const keys = useMemo(() => files.map(reviewKey), [files]);
+  const frames = useMemo(() => new Map(files.map((file, i) => [keys[i]!, { file, number: start + i + 1 }])), [files, keys, start]);
   const [initial] = useState(() => {
     let saved: DeskState | null = null, error = '';
     try { saved = readDesk(localStorage, scope); } catch { error = tz('Table layout could not be restored.', '未能恢复台面布局。'); }
     if (saved?.pieces.map((p) => p.key).join('\0') !== keys.join('\0')) saved = null;
-    return { state: saved ?? { pieces: arrangeFilms(deskLayout(keys),'mixed'), view: { x: 0, y: 0, scale: 1 }, lamp: true, brightness: 1, arranged: true,toolsOpen:false }, saved: !!saved, error };
+    return { state: saved ?? { pieces: arrangeFilms(deskLayout(keys),'mixed'), view: { x: 0, y: 0, scale: 1 }, lamp: true, brightness: 1, arranged: true,toolsOpen:false }, fit: saved?.autoFit ?? true, error };
   });
   const [state, setState] = useState<DeskState>(initial.state), latest = useRef(state), raf = useRef(0);
   const [error, setError] = useState(initial.error), [loupe, setLoupe] = useState(false), [magnification, setMagnification] = useState(3);
   const [diameter, setDiameter] = useState(240), [refractive, setRefractive] = useState(true);
   const textures = useRef(new Map<string, ReviewImage>()), [textureRevision, setTextureRevision] = useState(0);
-  const onImage = useCallback((key: string, image: ReviewImage | null) => {
-    if (image) textures.current.set(key, image); else textures.current.delete(key);
-    setTextureRevision((v) => v + 1);
-  }, []);
   const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null), pointerRaf = useRef(0), pendingPointer = useRef<typeof pointer>(null);
   const { ref, size } = useViewport(), area = useRef(size); area.current = size;
-  const current = useLighttable((s) => s.current), autoFit = useRef(!initial.saved);
+  const current = useLighttable((s) => s.current), autoFit = useRef(initial.fit);
   const drag = useRef<{ id: number; x: number; y: number; state: DeskState; keys?: string[] } | null>(null);
   const [dragging,setDragging]=useState(false),[multiple,setMultiple]=useState<string[]>([]),[developedKey,setDevelopedKey]=useState('');
   const pendingAspects=useRef(new Map<string,number>());
@@ -54,14 +51,20 @@ const DeskPage = forwardRef<DeskHandle, PageProps>(function DeskPage({ files, im
     latest.current = next;
     if (!raf.current) raf.current = requestAnimationFrame(() => { raf.current = 0; setState(latest.current); });
   }, []);
+  const onImage = useCallback((key: string, image: ReviewImage | null) => {
+    if (image) textures.current.set(key, image); else textures.current.delete(key);
+    if(image?.medium==='instant' && latest.current.pieces.some(p=>p.key===key&&p.strip))
+      update({...latest.current,pieces:latest.current.pieces.map(p=>p.key===key?{...p,strip:undefined}:p)});
+    setTextureRevision((v) => v + 1);
+  }, [update]);
   const save = useCallback(() => {
-    try { writeDesk(localStorage, scope, latest.current); setError(''); }
+    try { writeDesk(localStorage, scope, { ...latest.current, autoFit: autoFit.current }); setError(''); }
     catch { setError(tz('Table layout could not be saved locally. Free some storage and retry.', '台面布局未能保存到本机，请释放存储空间后重试。')); }
   }, [scope]);
   useEffect(() => { const timer = setTimeout(save, 300); return () => clearTimeout(timer); }, [state, save]);
   useEffect(() => () => {
     cancelAnimationFrame(raf.current); cancelAnimationFrame(pointerRaf.current);
-    try { writeDesk(localStorage, scope, latest.current); } catch { /* The visible save status reports storage failures while mounted. */ }
+    try { writeDesk(localStorage, scope, { ...latest.current, autoFit: autoFit.current }); } catch { /* The visible save status reports storage failures while mounted. */ }
   }, [scope]);
   useLayoutEffect(() => {
     if (autoFit.current && size.width > 1 && size.height > 1) update({ ...latest.current, view: deskFit(latest.current.pieces, size) });
@@ -94,7 +97,7 @@ const DeskPage = forwardRef<DeskHandle, PageProps>(function DeskPage({ files, im
     update({ ...s, pieces, view: autoFit.current&&ready ? deskFit(pieces, area.current) : s.view });
   }, [keys, update]);
   const selectedKey = files.find((f) => f.path === current); const selected = selectedKey ? reviewKey(selectedKey) : '';
-  const chosen=multiple.includes(selected)?multiple:selected?[selected]:[];
+  const chosen = useMemo(() => multiple.includes(selected) ? multiple : selected ? [selected] : [], [multiple, selected]);
   useEffect(()=>{
     if(!developed){setDevelopedKey('');return;}if(dragging)return;
     const timer=setTimeout(()=>setDevelopedKey(selected),200);return()=>clearTimeout(timer);
@@ -102,31 +105,36 @@ const DeskPage = forwardRef<DeskHandle, PageProps>(function DeskPage({ files, im
   const changePiece = (rotate:boolean,factor=1)=>{
     const s=latest.current;autoFit.current=false;update({...s,arranged:true,pieces:transformFilms(s.pieces,selected,rotate,factor)});
   };
-  const arrange=(mode:Arrangement)=>{autoFit.current=true;const pieces=arrangeFilms(latest.current.pieces,mode);update({...latest.current,pieces,arranged:true,view:deskFit(pieces,area.current)});};
+  const arrange=(mode:Arrangement)=>{autoFit.current=true;const pieces=arrangeFilms(latest.current.pieces,mode).map(p=>textures.current.get(p.key)?.medium==='instant'?{...p,strip:undefined}:p);update({...latest.current,pieces,arranged:true,view:deskFit(pieces,area.current)});};
   const finishDrag=()=>{drag.current=null;setDragging(false);const pending=[...pendingAspects.current];pendingAspects.current.clear();for(const [key,aspect] of pending)onAspect(key,aspect);};
   const world = pointer ? { x: (pointer.x - state.view.x) / state.view.scale, y: (pointer.y - state.view.y) / state.view.scale } : null;
-  const raised=new Set(stripMembers(state.pieces,chosen));
-  const ordered = [...state.pieces.filter(p=>!raised.has(p.key)),...state.pieces.filter(p=>raised.has(p.key))];
-  const hit = loupe && world ? ordered.toReversed().find((piece) => filmContains(piece, world)) : undefined;
+  const ordered = useMemo(() => {
+    const raised = new Set(stripMembers(state.pieces, chosen));
+    return [...state.pieces.filter(p => !raised.has(p.key)), ...state.pieces.filter(p => raised.has(p.key))];
+  }, [state.pieces, chosen]);
+  const hit = loupe && world ? ordered.findLast((piece) => filmContains(piece, world)) : undefined;
   const hovered = hit && world ? { piece: hit, point: filmPoint(hit, world) } : undefined;
-  const hoveredFile = hovered?.point ? files.find((f) => reviewKey(f) === hovered.piece.key) ?? null : null;
-  const brightness = state.lamp ? state.brightness : .12;
+  const hoveredFile = hovered?.point ? frames.get(hovered.piece.key)?.file ?? null : null;
+  const brightness = reviewBrightness(state, false), paperLight = reviewBrightness(state, true);
+  const hasPaper = [...textures.current.values()].some(image => image.medium === 'instant');
   return <div className="lt-desk" data-testid="lt-desk" data-lamp={state.lamp} data-scale={state.view.scale}>
     <div className="lt-desk-bar">
       <button className="lt-button" data-testid="lt-desk-tools-toggle" aria-expanded={!!state.toolsOpen} onClick={()=>update({...latest.current,toolsOpen:!latest.current.toolsOpen})}>{state.toolsOpen?'▾':'▸'} {tz('Table tools','台面工具')}</button>
-      <span className="caption">{developed?tz('Developed preview','显影预览'):tz('Fast originals','普通预览')}</span>
-      <button className="lt-button" onClick={fit}>{tz('Fit table','查看全台')}</button>
+      <span className="caption">{hasPaper ? tz('Instant paper · front-lit', '拍立得相纸 · 正面照明') : developed?tz('Developed preview','显影预览'):tz('Fast originals','普通预览')}</span>
+      <button hidden={state.toolsOpen} className="lt-button lt-loupe-quick" aria-pressed={loupe} onClick={() => setLoupe(v => !v)}>{tz('Loupe','放大镜')} <kbd>V</kbd></button>
+      <button className="lt-button" onClick={fit}>{tz('Fit table','查看全台')} <kbd>0</kbd></button>
     </div>
     <div className="lt-desk-controls" hidden={!state.toolsOpen} data-testid="lt-desk-tools">
       <div className="lt-desk-control-group">
         <button className={`lt-button ${state.lamp ? 'on' : ''}`} data-testid="lt-desk-lamp" aria-pressed={state.lamp} onClick={toggleLamp}>{tz('Lamp', '台灯')} <kbd>L</kbd></button>
         <label>{tz('Brightness', '亮度')} <input aria-label={tz('Table brightness', '台灯亮度')} type="range" min="30" max="150" step="5" value={Math.round(state.brightness * 100)} onChange={(e) => update({ ...latest.current, brightness: Number(e.target.value) / 100 })} /><span>{Math.round(state.brightness * 100)}%</span></label>
         <button className="lt-button" onClick={() => update({ ...latest.current, brightness: 1, lamp: true })}>{tz('Neutral 100%', '标准 100%')}</button>
+        {hasPaper && <label className="lt-paper-light">{tz('Paper front light', '相纸正面光')} <input aria-label={tz('Paper front light', '相纸正面光')} type="range" min="30" max="150" step="5" value={Math.round(paperLight*100)} onChange={e => update({...latest.current,paperLight:Number(e.target.value)/100})} /><span>{Math.round(paperLight*100)}%</span><button className="lt-button" onClick={() => update({...latest.current,paperLight:1})}>100%</button></label>}
         <label><input type="checkbox" data-testid="lt-desk-realistic" checked={!!state.realistic} onChange={e=>{const next={...latest.current,realistic:e.target.checked};latest.current=next;setState(next);}}/>{tz('Realistic lightbox','拟真灯箱')}</label>
       </div>
       <div className="lt-desk-control-group lt-desk-layout-tools">
         <span>{tz('Layout','摆放')}</span>{(['single','strips','mixed'] as const).map((mode,i)=><button className="lt-button" key={mode} data-testid={`lt-desk-arrange-${mode}`} onClick={()=>arrange(mode)}>{[tz('Singles','单张'),tz('Film strips','胶片条'),tz('Mixed','混合摆放')][i]}</button>)}
-        <button className="lt-button" data-testid="lt-desk-join" disabled={chosen.length<2} onClick={()=>{const pieces=joinFilms(latest.current.pieces,chosen);autoFit.current=true;update({...latest.current,pieces,arranged:true,view:deskFit(pieces,area.current)});}}>{tz('Join selected','连接所选')}</button>
+        <button className="lt-button" data-testid="lt-desk-join" disabled={chosen.length<2||chosen.some(key=>textures.current.get(key)?.medium==='instant')} onClick={()=>{const pieces=joinFilms(latest.current.pieces,chosen);autoFit.current=true;update({...latest.current,pieces,arranged:true,view:deskFit(pieces,area.current)});}}>{tz('Join selected','连接所选')}</button>
         <button className="lt-button" data-testid="lt-desk-split" disabled={!state.pieces.find(p=>p.key===selected)?.strip} onClick={()=>update({...latest.current,pieces:splitFilms(latest.current.pieces,selected),arranged:true})}>{tz('Split strip','拆开当前条')}</button>
         <span className="caption">{tz('Ctrl-click to select several','Ctrl 点选多张')}</span>
       </div>
@@ -165,7 +173,7 @@ const DeskPage = forwardRef<DeskHandle, PageProps>(function DeskPage({ files, im
         }
         const moving=key?stripMembers(latest.current.pieces,chosen.includes(key)?chosen:[key]):undefined;
         if(file){if(!chosen.includes(key!))setMultiple([key!]);lighttableStore.getState().choose(file.path);}
-        autoFit.current=false;setDragging(true);drag.current={id:e.pointerId,x:e.clientX,y:e.clientY,state:latest.current,keys:moving};
+        setDragging(true);drag.current={id:e.pointerId,x:e.clientX,y:e.clientY,state:latest.current,keys:moving};
         e.currentTarget.setPointerCapture(e.pointerId); e.preventDefault();
       }}
       onPointerMove={(e) => {
@@ -175,50 +183,53 @@ const DeskPage = forwardRef<DeskHandle, PageProps>(function DeskPage({ files, im
         }
         const d = drag.current; if (!d || d.id !== e.pointerId) return;
         const dx = e.clientX - d.x, dy = e.clientY - d.y, s = d.state;
+        if (!dx && !dy && autoFit.current) return;
+        autoFit.current = false;
         if (d.keys) update({...latest.current,arranged:true,pieces:moveFilms(s.pieces,d.keys,dx/s.view.scale,dy/s.view.scale)});
         else update({ ...latest.current, view: { ...s.view, x: s.view.x + dx, y: s.view.y + dy } });
       }} onPointerUp={finishDrag} onPointerCancel={finishDrag} onLostPointerCapture={finishDrag}
       onPointerLeave={() => { if (!drag.current) { cancelAnimationFrame(pointerRaf.current); pointerRaf.current = 0; if (!loupe) { pendingPointer.current = null; setPointer(null); } } }}>
       <div className="lt-desk-rim" aria-hidden="true"><span>SPEKTRA STUDIO <i className={state.lamp ? 'is-lit' : ''} /></span><span>DIFFUSED LIGHT / {state.lamp ? `${Math.round(state.brightness * 100)}%` : 'OFF'}</span></div>
       <div className="lt-desk-world" style={{ transform: `translate(${state.view.x}px,${state.view.y}px) scale(${state.view.scale})` }}>
-        {[...new Set(ordered.map(p=>p.strip).filter((v):v is string=>!!v))].map(id=>{const members=ordered.filter(p=>p.strip===id),box=stripBox(members),w=members.reduce((n,p)=>n+p.width+24,0)-members.length+1,h=members[0]!.width/members[0]!.aspect+48;return <div key={id} className="lt-film-strip-shadow" style={{width:w,height:h,transform:`translate(${box.cx-w/2}px,${box.cy-h/2}px) rotate(${filmAngle(members[0]!)}deg)`}} aria-hidden="true"/>;})}
+        {[...new Set(ordered.map(p=>p.strip).filter((v):v is string=>!!v))].map(id=>{const members=ordered.filter(p=>p.strip===id);if(members.some(p=>textures.current.get(p.key)?.medium==='instant'))return null;const box=stripBox(members),w=members.reduce((n,p)=>n+p.width+24,0)-members.length+1,h=members[0]!.width/members[0]!.aspect+48;return <div key={id} className="lt-film-strip-shadow" style={{width:w,height:h,transform:`translate(${box.cx-w/2}px,${box.cy-h/2}px) rotate(${filmAngle(members[0]!)}deg)`}} aria-hidden="true"/>;})}
         {ordered.map((piece) => {
           const b = filmBounds(piece), v = state.view, visible = (b.x + b.width) * v.scale + v.x >= -40 && b.x * v.scale + v.x <= size.width + 40 && (b.y + b.height) * v.scale + v.y >= -40 && b.y * v.scale + v.y <= size.height + 40;
-          const file = files.find((f) => reviewKey(f) === piece.key);
-          return visible && file ? <Film key={piece.key} piece={piece} file={file} number={start + files.indexOf(file) + 1} active={chosen.includes(piece.key)} developed={developed && piece.key === developedKey} images={images} brightness={brightness} onAspect={onAspect} onImage={onImage} /> : null;
+          const frame = visible && frames.get(piece.key);
+          return frame ? <Film key={piece.key} piece={piece} file={frame.file} number={frame.number} active={chosen.includes(piece.key)} developed={developed && piece.key === developedKey} images={images} brightness={brightness} paperLight={paperLight} onAspect={onAspect} onImage={onImage} /> : null;
         })}
       </div>
       {loupe && pointer && <FilmLoupe file={hoveredFile} pointer={pointer} area={size} images={images} developed={developed && !!hoveredFile && reviewKey(hoveredFile)===developedKey} state={state} ordered={ordered} textures={textures.current} revision={textureRevision} magnification={magnification} diameter={diameter} refractive={refractive} />}
       <div className="lt-desk-help">{tz('Drag film to arrange · drag table to pan · wheel to zoom · double-click film to inspect', '拖动单张或整条胶片 · Ctrl 多选 · 滚轮缩放 · I 纯净观片')}</div>
     </div>
-    <div className="lt-desk-bottom"><span>{tz('Film edges and lamp are display only. Original colors: lamp 100%.', '胶片边框和台灯仅用于观片；查看原色请设为标准 100%。')}</span>
+    <div className="lt-desk-bottom"><span>{hasPaper ? tz('Opaque instant paper · independent front light · neutral at 100%.', '拍立得相纸不透光 · 独立正面照明 · 100% 查看原色。') : tz('Film edges and lamp are display only. Original colors: lamp 100%.', '胶片边框和台灯仅用于观片；查看原色请设为标准 100%。')}</span>
       <div><button className="lt-button" disabled={page === 0} onClick={() => onPage(-1)}>← {tz('Previous tray', '上一台')}</button><span data-testid="lt-desk-page">{page + 1} / {pages} · {files.length} {tz('films', '张')}</span><button className="lt-button" disabled={page + 1 >= pages} onClick={() => onPage(1)}>{tz('Next tray', '下一台')} →</button></div>
     </div>
   </div>;
 });
 
-const Film = memo(function Film({ file, piece, number, images, active, developed, brightness, onAspect, onImage }: {
-  file: FileEntry; piece: FilmPiece; number: number; images: Images; active: boolean; developed: boolean; brightness: number; onAspect(key: string, aspect: number): void; onImage(key: string, image: ReviewImage | null): void;
+const Film = memo(function Film({ file, piece, number, images, active, developed, brightness, paperLight, onAspect, onImage }: {
+  file: FileEntry; piece: FilmPiece; number: number; images: Images; active: boolean; developed: boolean; brightness: number; paperLight: number; onAspect(key: string, aspect: number): void; onImage(key: string, image: ReviewImage | null): void;
 }) {
   const camera=useImage(file,384,false,images,active?5:0),detail=useImage(developed?file:null,2048,true,images,-1),canvas=useRef<HTMLCanvasElement>(null);
   const result=detail?.image?detail:camera;
   const mark = useLighttable((s) => s.marks[piece.key] ?? 'unmarked'), image = result?.image;
+  const paper = image?.medium === 'instant', light = paper ? paperLight : brightness;
   useLayoutEffect(() => {
     if (!image || !canvas.current) return;
     const node = canvas.current; node.width = image.width; node.height = image.height; node.getContext('2d')?.drawImage(image.bitmap, 0, 0);
     onAspect(piece.key, image.width / image.height); onImage(piece.key, image);
     return () => { onImage(piece.key, null); node.width = 1; node.height = 1; };
   }, [image, onAspect, onImage, piece.key]);
-  return <button className={`lt-film ${piece.strip?'in-strip':''} ${active ? 'is-current' : ''}`} data-testid="lt-film" data-strip={piece.strip??''} data-film-key={piece.key} data-path={file.path} data-x={piece.x} data-y={piece.y} data-turn={piece.turn} data-tilt={piece.tilt ?? 0} data-width={piece.width} data-preview-kind={image?.kind ?? 'loading'}
+  return <button className={`lt-film ${paper?'is-paper':''} ${piece.strip?'in-strip':''} ${active ? 'is-current' : ''}`} data-testid="lt-film" data-medium={paper?'instant':'film'} data-strip={piece.strip??''} data-film-key={piece.key} data-path={file.path} data-x={piece.x} data-y={piece.y} data-turn={piece.turn} data-tilt={piece.tilt ?? 0} data-width={piece.width} data-preview-kind={image?.kind ?? 'loading'}
     aria-pressed={active} aria-label={file.name} title={developed&&detail?.error?`${file.name} · ${tz('Developed preview unavailable; showing the original.','显影预览暂不可用，已显示普通预览。')}`:file.name}
     style={{ width: piece.width + 24, height: piece.width / piece.aspect + 48, transform: `translate(${piece.x}px,${piece.y}px) rotate(${filmAngle(piece)}deg)` }}
     onClick={(e) => {if(!e.ctrlKey&&!e.metaKey)lighttableStore.getState().choose(file.path);}} onDoubleClick={() => { lighttableStore.getState().choose(file.path); lighttableStore.getState().setMode('single'); }}>
-    <span className="lt-film-perfs top" aria-hidden="true" style={{ opacity: Math.min(1, brightness) }} /><span className="lt-film-edge top"><b>SPEKTRA</b><span>{String(number).padStart(2, '0')} ▸</span></span>
+    {!paper && <><span className="lt-film-perfs top" aria-hidden="true" style={{ opacity: Math.min(1, brightness) }} /><span className="lt-film-edge top"><b>SPEKTRA</b><span>{String(number).padStart(2, '0')} ▸</span></span></>}
     <div className="lt-film-image" style={{ height: piece.width / piece.aspect }}>
-      {image ? <canvas ref={canvas} style={{ filter: brightness === 1 ? undefined : `brightness(${brightness})` }} /> : <span title={result?.error}>{result?.error ? tz('No preview · open in editor', '无预览 · 可进入编辑器') : tz('Loading…', '加载中…')}</span>}
+      {image ? <canvas ref={canvas} style={{ filter: light === 1 ? undefined : `brightness(${light})` }} /> : <span title={result?.error}>{result?.error ? tz('No preview · open in editor', '无预览 · 可进入编辑器') : tz('Loading…', '加载中…')}</span>}
     </div>
       {mark !== 'unmarked' && <span className={`lt-film-mark ${mark}`}>{mark === 'keep' ? '✓' : '×'}</span>}
-    <span className="lt-film-edge bottom"><span>{file.name}</span><b>{String(number).padStart(2, '0')}A</b></span><span className="lt-film-perfs bottom" aria-hidden="true" style={{ opacity: Math.min(1, brightness) }} />
+    {!paper && <><span className="lt-film-edge bottom"><span>{file.name}</span><b>{String(number).padStart(2, '0')}A</b></span><span className="lt-film-perfs bottom" aria-hidden="true" style={{ opacity: Math.min(1, brightness) }} /></>}
   </button>;
 });
 

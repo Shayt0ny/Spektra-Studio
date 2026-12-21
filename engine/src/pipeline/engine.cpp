@@ -20,7 +20,9 @@
 // caller's own retention is the cache, and `spk_session_release` is when it
 // ends. The `session_cache` field stays in `capabilities` so the frontend's
 // status bar keeps working; it reports the sessions currently open.
+#include "watermarks.hpp"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -52,11 +54,13 @@
 
 #include "blob.hpp"
 #include "colour.hpp"
+#include "hdr_curves.hpp"
 #include "image.hpp"
 #include "json.hpp"
 #include "latitude_fit.hpp"
 #include "params.hpp"
 #include "pipeline.hpp"
+#include "disk_checkpoint.hpp"
 #include "print_lut.hpp"
 #include "setup_cache.hpp"
 #ifndef __APPLE__
@@ -189,6 +193,11 @@ static void apply_product_defaults(Params& params, bool product_defaults) {
 struct spk_session {
     spk_engine* engine = nullptr;
     std::string session_id;
+#ifdef __APPLE__
+    std::string observed_prefix_key;
+    bool checkpoint_after_grain_edit = false;
+    ~spk_session() { DiskCheckpoint::shared().release(session_id); }
+#endif
 
     // The source frame at its own resolution, **on the device**. A tier is
     // built from it lazily and a stock change re-renders from it, so it has to
@@ -198,12 +207,14 @@ struct spk_session {
     // `spk_open` is documented not to retain the caller's pointer, so exactly
     // one copy is unavoidable; this makes that copy the upload.
     Image source;
+    uint32_t native_w=0,native_h=0;
+    bool temporary_preview=false;
 
 #ifndef __APPLE__
     // No image buffer is retained here. The file owns the exact byte copy,
     // and the indices preserve source/full-tier aliases on restoration.
     struct ResidencySnapshot {
-        struct Plane { size_t bytes = 0; };
+        struct Plane { size_t bytes = 0,logical_bytes=0;bool f64=false; };
         struct Slot {
             size_t plane = size_t(-1);
             uint32_t h = 0, w = 0, c = 3;
@@ -250,10 +261,21 @@ struct spk_session {
         // material parameter changes; view edits never redraw film grain.
         Image view_print;
 #endif
+        /// A retired negative's plane, for the next film run to write into
+        /// (`retire_negative`). Never read: its pixels are the old picture's.
+        Image spare;
         /// RFC-032 §27: the frame `negative`'s film canvas was laid out for,
         /// so a reprint can lay it out again. Zero without overscan.
         uint32_t overscan_frame_w = 0, overscan_frame_h = 0;
         std::optional<double> applied_ev;   // what the node applied to `negative`
+        /// API-SPEC §21.5-§21.6 (the owner 2026-11-10): `image`
+        /// through the lens -- the diffusion filter and the aberrations, a
+        /// pass on the source before the film chain (`Pipeline::lens_source`)
+        /// -- and the lens fields it was made with (`lens_key`). Every develop,
+        /// reprint and strip of this tier reads it; empty while the lens is
+        /// off. The full tier's is file-backed, as the source is.
+        Image lensed;
+        std::string lens_key;
     };
     std::unordered_map<std::string, TierState> tiers;
 
@@ -273,15 +295,51 @@ struct spk_session {
         std::string medium_key, scene_key;
         slm::Medium medium;
         slm::SceneStats scene;
+        // RFC-051: the scene after the transform the render applies before
+        // the film (Scene Placement's committed curve, the Decode curve), on
+        // `scene`'s bins. Read with the scene, keyed with it and the
+        // transform; `curved_present` is false when there is no transform.
+        bool curved_present = false;
+        std::vector<double> curved_histogram;
+        std::array<std::vector<double>, 3> curved_channel_histogram;
     } scene_latitude;
+
+    // `spk_session_hdr_curve` (PRD/HDR-PORT-PLAN D1): the replies already
+    // made, keyed on the medium's own key (above) plus everything else the
+    // curve reads -- Exp. Comp.'s shift of the axis, the headroom, the clip.
+    // A handful at most (the canvas asks at one H, an export at the same), so
+    // the map is simply dropped when it grows past a few.
+    std::unordered_map<std::string, std::string> hdr_curves;
 
     // RFC-024: the last field `spk_contrast_mask_field` returned. The caller's
     // pointer is into this, valid until the next call on the session.
     std::vector<float> mask_field;
 
+    // RFC-052 §6.4: the scene layers `spk_set_scene_layers` handed over -- the
+    // planes (the host's buffers, retained), the gains, the matrix to S and the
+    // stamp the wire must name. Replaced whole by the next call, never edited;
+    // null before the first. Handed to the pipeline before every film run.
+    std::shared_ptr<const SceneLayerSet> scene_layers;
+
     std::mutex lock;
     Progress progress;
+    std::optional<uint32_t> stochastic_seed;
 };
+
+static void select_stochastic_seed(spk_session* session,std::optional<uint32_t> seed){
+    // A rebuilt pipeline still needs the override, even if the seed is the
+    // same. Reusing yesterday's glare as today's precision check is cheating.
+    session->pipeline->set_stochastic_seed(seed);
+    if(session->stochastic_seed==seed)return;
+    session->stochastic_seed=seed;
+    for(auto& [name,tier]:session->tiers){
+        (void)name;
+#ifndef __APPLE__
+        tier.view_print=Image{};
+#endif
+        if(session->params.settings.grain_sampler!="exact"){tier.negative=Image{};tier.has_negative=false;}
+    }
+}
 
 // ---------------------------------------------------------------------------
 // the engine
@@ -292,6 +350,27 @@ struct spk_engine {
     Blob blob;
     Colour colour;
     gpu::Gpu* gpu = nullptr;
+#ifndef __APPLE__
+    // The physical executor owns all film/paper doubles. Hardware output is
+    // independent and lazy, with one packed-print transfer per render.
+    std::unique_ptr<gpu::Gpu> output_gpu;
+    std::mutex output_lock;
+    bool output_attempted=false;
+    std::string output_error;
+    gpu::Gpu* hardware_output(){
+        if(!output_attempted){
+            output_attempted=true;
+            const char* enabled=std::getenv("SPEKTRAFILM_GPU_OUTPUT");
+            if(enabled&&std::string(enabled)=="0")output_error="GPU acceleration is disabled";
+            else{
+                output_gpu.reset(gpu::Gpu::create_vulkan(resources_dir+"/vulkan",output_error,true));
+                if(output_gpu&&!output_gpu->check_math_mode(output_error))output_gpu.reset();
+                if(output_gpu)output_error.clear();
+            }
+        }
+        return output_gpu.get();
+    }
+#endif
     Json neutral_filters;
     // The eight baked print+scan LUTs, loaded lazily and kept: `print_lut.hpp`
     // for what they are and what they deliberately leave out.
@@ -342,21 +421,39 @@ struct spk_engine {
         Json backend = Json::object();
         backend.set("spectral", Json(std::string("native")));
         backend.set("gpu", Json(gpu ? gpu->device_name() : std::string("none")));
-        backend.set("gpu_available", Json(gpu != nullptr));
-        backend.set("working_precision", Json(std::string("float32")));
+        backend.set("gpu_available", Json(gpu != nullptr&&!gpu->is_cpu()));
+        backend.set("processing_device",Json(std::string(gpu&&gpu->is_cpu()?"cpu":"gpu")));
+        backend.set("working_precision", Json(std::string(gpu?gpu->working_precision():"float32")));
         // Contract §6 / RFC-014 §5.1 trap 6: what the engine *loaded*, not
         // what the process could reach. `render_core` was a probe of
         // availability, and that hid a session silently demoted to the CPU
         // while capabilities still said metal.
-        backend.set("render_core", Json(std::string(kRenderCore)));
+        backend.set("render_core", Json(std::string(gpu&&std::string(gpu->working_precision())=="float64"?"native-cpu-fp64":kRenderCore)));
         backend.set("host", Json(std::string("native")));
+        backend.set("paper_development", Json(true));
+        backend.set("upstream_20261122", Json(true));
         backend.set("math_mode", Json(math_mode));
+        Json experiments = Json::array();
+#ifdef SPK_EXPERIMENTAL_CPU_PRINT_LUT65
+        if(gpu&&gpu->is_cpu()&&cpu_print_lut65_requested()){
+            experiments.push(Json(std::string("cpu_print_lut65")));
+            backend.set("print_approximation",Json(std::string("experimental-65-cubic-xyz; exact fallback for spatial enlarger/overscan/DI")));
+            // Desktop display-cache identity already includes math_mode.
+            backend.set("math_mode",Json(math_mode+"; optional experimental 65-cubic-XYZ print table"));
+        }
+#endif
+        // Kept for the separate trial binary. Ordinary builds do not offer
+        // the experimental inversion as a production film/print choice.
+#ifdef SPK_EXPERIMENTAL_5219
+        if(const char* trial=std::getenv("SPEKTRAFILM_EXPERIMENTAL_5219");trial&&std::string(trial)=="1")
+            experiments.push(Json(std::string("divere_5219")));
+#endif
+        backend.set("experimental_features", std::move(experiments));
 #ifndef __APPLE__
         // These upstream effects still require kernels or Apple services that
         // have not been ported. Defaults stay usable; explicit requests fail.
         Json unported = Json::array();
-        for (const char* feature : {"contrast_mask"})
-            unported.push(Json(std::string(feature)));
+        // All compiled portable effects are available; bundled fonts keep edges supported.
         backend.set("unsupported_features", std::move(unported));
 #endif
         // Concurrent entry is safe: there is no numba here, and renders on
@@ -378,7 +475,7 @@ struct spk_engine {
 
         Json out = Json::object();
         out.set("version", Json(std::string(spk_build_info())));
-        out.set("engine", Json(std::string("spektrafilm.native")));
+        out.set("engine", Json(std::string("spektralab-engine")));
         out.set("max_mp", Json(double(kMaxFramePixels) / 1e6));
         out.set("max_pixels", Json(double(kMaxFramePixels)));
         out.set("max_texture_dimension_2d", Json(double(gpu ? gpu->max_texture_dimension_2d() : 0)));
@@ -450,16 +547,23 @@ struct spk_engine {
         int negative_count = 0;
         for (spk_session* s : sessions) {
             size_t source = 0;
-            if (gpu && s->source.buf) source = gpu->size_bytes(s->source.buf.get());
-            size_t negatives = 0;
+            if (gpu && s->source.buf) source = gpu->storage_bytes(s->source.buf.get());
+            size_t negatives = 0, lensed = 0;
             size_t views = 0;
             int count = 0;
             for (const auto& kv : s->tiers) {
 #ifndef __APPLE__
-                if (gpu && kv.second.view_print.buf) views += gpu->size_bytes(kv.second.view_print.buf.get());
+                if (gpu && kv.second.view_print.buf) views += gpu->storage_bytes(kv.second.view_print.buf.get());
 #endif
+                // API-SPEC §21.5: a tier's source through the lens, when it is
+                // a copy of its own (not the source itself: the lens on with
+                // every size 0).
+                const Image& l = kv.second.lensed;
+                if (gpu && l.buf && l.buf.get() != kv.second.image.buf.get()) lensed += gpu->size_bytes(l.buf.get());
+                // A retired negative's plane is still held, so it is still reported.
+                if (gpu && kv.second.spare.buf) negatives += gpu->size_bytes(kv.second.spare.buf.get());
                 if (!kv.second.has_negative || !kv.second.negative.buf || !gpu) continue;
-                negatives += gpu->size_bytes(kv.second.negative.buf.get());
+                negatives += gpu->storage_bytes(kv.second.negative.buf.get());
                 ++count;
             }
             source_bytes += source;
@@ -478,6 +582,7 @@ struct spk_engine {
             row.set("suspended_bytes", Json(double(on_disk)));
             suspended_bytes += on_disk;
 #endif
+            row.set("lensed_source_bytes", Json(double(lensed)));
             // A session caches a negative per tier it has rendered, so this
             // is 0, 1 or 3 -- and 3 is three full planes, which is worth
             // seeing next to the byte count rather than dividing by it.
@@ -589,11 +694,12 @@ const char* spk_build_info(void) {
     // things that decide whether two builds render the same picture: the
     // engine's own version, the compiler date, and the backend math probe.
 #ifndef __APPLE__
-    static const std::string info =
-        std::string("spektrafilm-native 0.1.0 (") + __DATE__ " " __TIME__ ", math=probed)";
+    static const std::string& info =
+        *new std::string(std::string("spektralab-engine 2.0.0 (") + __DATE__ " " __TIME__ ", math=probed)");
 #else
-    static const std::string info =
-        std::string("spektrafilm-native 0.1.0 (") + __DATE__ " " __TIME__ ", math=safe)";
+    // Never destroyed: a log line may ask for it while `exit()` tears the statics down (colour.cpp).
+    static const std::string& info =
+        *new std::string(std::string("spektralab-engine 2.0.0 (") + __DATE__ " " __TIME__ ", math=safe)");
 #endif
     return info.c_str();
 }
@@ -605,13 +711,13 @@ const char* spk_last_error(spk_engine* engine) {
 
 void spk_string_free(char* s) { std::free(s); }
 
-spk_engine* spk_engine_create(const char* resources_dir, void* device) {
+static spk_engine* create_engine(const char* resources_dir, void* device, bool force_cpu) {
     g_error.clear();
     if (!resources_dir) { g_error = "resources_dir is null"; return nullptr; }
     auto engine = std::make_unique<spk_engine>();
     engine->resources_dir = resources_dir;
-
     std::string error;
+    if (!engine->setup_cache.set_resources_dir(engine->resources_dir, error)) { g_error = error; return nullptr; }
     if (!engine->blob.open(engine->resources_dir + "/spektrafilm_constants.bin", error)) {
         g_error = error;
         return nullptr;
@@ -626,14 +732,40 @@ spk_engine* spk_engine_create(const char* resources_dir, void* device) {
             return nullptr;
         }
     }
+    // The product's own colour films (`engine/resources_product/neutral_print_filters_colour.json`,
+    // laid beside spektrafilm's table by both bundle steps): their packs, fitted through this engine
+    // the way the reference fits its own (2026-11-15, Portra 160NC/VC and 400NC/VC). A row only
+    // fills a film the table does not name -- spektrafilm's rows are never replaced -- and the
+    // black-and-white packs stay out of it: the host sends those on the wire per paper grade, and a
+    // database row would override the grade.
+    const std::string colour_text = read_text_file(engine->resources_dir + "/neutral_print_filters_colour.json");
+    if (!colour_text.empty()) {
+        Json colour_filters;
+        std::string parse_error;
+        if (!Json::parse(colour_text, colour_filters, parse_error)) {
+            g_error = "neutral_print_filters_colour.json: " + parse_error;
+            return nullptr;
+        }
+        if (!engine->neutral_filters.is_object()) engine->neutral_filters = Json::object();
+        for (const auto& [paper, by_illuminant] : colour_filters.fields()) {
+            Json paper_rows = engine->neutral_filters.has(paper) ? engine->neutral_filters.at(paper) : Json::object();
+            for (const auto& [illuminant, rows] : by_illuminant.fields()) {
+                Json ill_rows = paper_rows.has(illuminant) ? paper_rows.at(illuminant) : Json::object();
+                for (const auto& [film, row] : rows.fields())
+                    if (!ill_rows.has(film)) ill_rows.set(film, row);
+                paper_rows.set(illuminant, std::move(ill_rows));
+            }
+            engine->neutral_filters.set(paper, std::move(paper_rows));
+        }
+    }
 
     if (!engine->print_luts.init(engine->resources_dir, error)) { g_error = error; return nullptr; }
 
 #ifndef __APPLE__
     if (device) { g_error = "Windows device-buffer input is not implemented yet; pass null"; return nullptr; }
-    engine->gpu = gpu::Gpu::create_vulkan(engine->resources_dir + "/vulkan", error);
+    engine->gpu = force_cpu ? gpu::Gpu::create_cpu64(error) : gpu::Gpu::create_vulkan(engine->resources_dir + "/vulkan", error);
 #else
-    engine->gpu = gpu::Gpu::create_metal(device, engine->resources_dir + "/spektrafilm.metallib", error);
+    engine->gpu = gpu::Gpu::create_metal(device, engine->resources_dir + "/spektralab.metallib", error);
 #endif
     if (!engine->gpu) { g_error = error; return nullptr; }
 
@@ -647,6 +779,10 @@ spk_engine* spk_engine_create(const char* resources_dir, void* device) {
     engine->cached_capabilities = engine->capabilities_json().dump();
     engine->cached_schema = transport_schema().dump();
     return engine.release();
+}
+
+spk_engine* spk_engine_create(const char* resources_dir, void* device) {
+    return create_engine(resources_dir, device, false);
 }
 
 void spk_engine_destroy(spk_engine* engine) {
@@ -683,6 +819,13 @@ const char* spk_memory_report(spk_engine* engine) {
     return engine->cached_memory_report.c_str();
 }
 
+size_t spk_trim_pool(spk_engine* engine, size_t keep_bytes) {
+    // `trim_pool` takes the pool's own lock and frees only what nothing holds: the engine's lock is not
+    // taken, so a render on another thread is never waited on (spk_engine.h).
+    if (!engine || !engine->gpu) return 0;
+    return engine->gpu->trim_pool(keep_bytes);
+}
+
 spk_status spk_warm_up(spk_engine* engine, const char* film_stock, const char* print_stock,
                        char** out_json) {
     if (!engine) { g_error = "engine is null"; return SPK_ERR_INVALID_ARG; }
@@ -715,7 +858,7 @@ spk_status spk_warm_up(spk_engine* engine, const char* film_stock, const char* p
         std::chrono::steady_clock::now() - t0).count(), ok ? "" : error);
 
     if (ok) {
-        params.settings.working_precision = "float32";
+        params.settings.working_precision = engine->gpu->working_precision();
         t0 = std::chrono::steady_clock::now();
         Pipeline pipeline(engine->gpu, &engine->colour, &engine->blob, &engine->setup_cache);
         const bool built = pipeline.build(params, error);
@@ -790,6 +933,7 @@ struct FrameIn {
     const float* host = nullptr;
     void* device = nullptr;
     uint32_t width = 0, height = 0, channels = 0;
+    uint32_t native_width=0,native_height=0;
 };
 
 // Everything the two entry points share. They differ only in how the frame
@@ -888,8 +1032,12 @@ spk_session* open_frame(spk_engine* engine, const FrameIn& frame, const char* pa
     }
 
     auto session = std::make_unique<spk_session>();
+    session->native_w=frame.native_width?frame.native_width:frame.width;
+    session->native_h=frame.native_height?frame.native_height:frame.height;
+    session->temporary_preview=frame.native_width!=0;
     session->engine = engine;
-    session->session_id = "s" + std::to_string(next_id());
+    const auto session_number = next_id();
+    session->session_id = "s" + std::to_string(session_number);
 
     std::string film = "kodak_portra_400", print = "kodak_portra_endura";
     if (delta.has("film_stock")) film = delta.at("film_stock").as_string();
@@ -920,7 +1068,7 @@ spk_session* open_frame(spk_engine* engine, const FrameIn& frame, const char* pa
     // "the product defaults win" is the rule, and it should be the rule in
     // both places rather than an accident of ordering in one.
     apply_product_defaults(session->params, session->product_defaults);
-    session->params.settings.working_precision = "float32";
+    session->params.settings.working_precision = engine->gpu->working_precision();
     if (!digest(session->params, engine->neutral_filters, error)) { g_error = error; return nullptr; }
 
     // Uploaded as handed over, alpha and all; `spk_take_rgb` drops the fourth
@@ -980,9 +1128,9 @@ spk_session* open_frame(spk_engine* engine, const FrameIn& frame, const char* pa
     if (!session->pipeline->build(session->params, error)) { g_error = error; return nullptr; }
 
     Json meta = Json::object();
-    meta.set("width", Json(double(frame.width)));
-    meta.set("height", Json(double(frame.height)));
-    meta.set("megapixels", Json(std::round(double(frame.width) * double(frame.height) / 1e4) / 100.0));
+    meta.set("width", Json(double(session->native_w)));
+    meta.set("height", Json(double(session->native_h)));
+    meta.set("megapixels", Json(std::round(double(session->native_w) * double(session->native_h) / 1e4) / 100.0));
     meta.set("source", Json(std::string("<in-process>")));
 
     // `detected_input` is the service's file sniffing, and the engine no
@@ -1034,16 +1182,97 @@ spk_session* spk_open_device(spk_engine* engine, const spk_device_image* input,
     return open_frame(engine, frame, params_delta_json, out_json);
 }
 
+#ifndef __APPLE__
+extern "C++" {
+spk_session* spk::view::open_preview(spk_engine* engine,const spk_image* input,
+                                   uint32_t native_w,uint32_t native_h,
+                                   const char* params,char** out_json) {
+    if(!engine||!input||!input->data||!native_w||!native_h||
+       !input->width||!input->height||input->width>native_w||input->height>native_h||
+       uint64_t(native_w)*native_h>kMaxFramePixels||
+       std::abs(double(input->width)*native_h/double(native_w)-input->height)>1.01){
+        g_error="invalid temporary preview/native dimensions";return nullptr;
+    }
+    const uint32_t max_edge=engine->gpu?engine->gpu->max_texture_dimension_2d():0;
+    if(max_edge&&std::max(native_w,native_h)>max_edge){g_error="native frame exceeds GPU texture limit";return nullptr;}
+    FrameIn frame;frame.host=input->data;frame.width=input->width;frame.height=input->height;
+    frame.channels=input->channels;frame.native_width=native_w;frame.native_height=native_h;
+    return open_frame(engine,frame,params,out_json);
+}
+bool spk::view::temporary_preview(spk_session* session){return session&&session->temporary_preview;}
+}
+#endif
+
 namespace {
 
-// The source at a tier's resolution, built on first use. `open` needs the live
-// tier and nothing else; the preview tier is needed only if the user zooms
-// past 100 %, and building both eagerly put two full-resolution anti-aliased
-// downscales of a 45 MP frame inside every open.
+// API-SPEC §21.5-§21.6: the wire fields the lens pass reads -- its own, what sets its
+// pitch (`Pipeline::lens_pitch_um`: the format, or the overscan gate's), the
+// input's transfer function it lenses through, and the highlight boost its
+// scatter source takes while that is on. "" while the lens is off.
+static std::string lens_key(const Params& params) {
+    if (!params.camera.diffusion_filter.active && !params.camera.lens_aberrations.active) return "";
+    const bool boost = params.film_render.halation.boost_ev != 0.0;
+    const Json values = read_params(params);
+    std::string key = "lens:";
+    for (const auto& kv : values.fields()) {
+        const std::string& n = kv.first;
+        const bool take = n.rfind("diffusion_filter_", 0) == 0 ||
+                          (n.rfind("lens_", 0) == 0 && n != "lens_blur_um") ||
+                          n == "film_format_mm" || n == "overscan_active" || n == "overscan_format" ||
+                          n == "overscan_pair" || n == "input_color_space" || n == "input_cctf_decoding" ||
+                          (boost && (n == "halation_boost_ev" || n == "exposure_compensation_ev"));
+        if (take) key += n + "=" + kv.second.dump() + ";";
+    }
+    return key;
+}
+
+// `image` through the lens, on a pipeline of its own (the pass sets its params
+// to the session's, and the session's pipeline may be built for another tier's
+// render). `file_backed`: the full tier's copy.
+bool lens_image(spk_session* session, const Image& image, bool file_backed, Image& out, std::string& error,
+                const Image* reuse = nullptr) {
+    Pipeline pl(session->engine->gpu, nullptr, nullptr, nullptr);
+    return pl.lens_source(session->params, image, file_backed, out, error, false, reuse);
+}
+
+// The tier's source as the film sees it: through the lens when it is on, made
+// once per lens setting and kept (`TierState::lensed`).
+bool lensed_tier(spk_session* session, spk_session::TierState& state, Image& out, std::string& error) {
+    const std::string key = lens_key(session->params);
+    if (key.empty()) {
+        state.lensed = Image{};
+        state.lens_key.clear();
+        out = state.image;
+        return true;
+    }
+    if (!(state.lensed.valid() && state.lens_key == key)) {
+        // Written over the old setting's copy (one full-tier copy, not two:
+        // 585 MB each at 48 MP, and no new pages to fault in on a drag).
+        const Image old = state.lensed;
+        state.lensed = Image{};
+        state.lens_key.clear();
+        Image lensed;
+        const bool full = state.image.buf.get() == session->source.buf.get();
+        if (!lens_image(session, state.image, full, lensed, error, &old)) return false;
+        state.lensed = lensed;
+        state.lens_key = key;
+    }
+    out = state.lensed;
+    return true;
+}
+
+// The source at a tier's resolution, built on first use (and through the lens,
+// `lensed_tier`). `open` needs the live tier and nothing else; the preview
+// tier is needed only if the user zooms past 100 %, and building both eagerly
+// put two full-resolution anti-aliased downscales of a 45 MP frame inside
+// every open.
 bool tier_image(spk_session* session, const Tier& tier, Image& out, std::string& error) {
+    if(session->temporary_preview&&std::strcmp(tier.name,"live")!=0){error="temporary RAW preview requires canonical full promotion";return false;}
     const uint32_t edge = tier_long_edge(session->params, tier);
     spk_session::TierState& state = session->tiers[tier.name];
-    if (state.image.valid() && state.image_long_edge == edge) { out = state.image; return true; }
+    if (state.image.valid() && state.image_long_edge == edge) return lensed_tier(session, state, out, error);
+    state.lensed = Image{};
+    state.lens_key.clear();
     gpu::Gpu* gpu = session->engine->gpu;
     // Already on the device, three channels, from `spk_open`.
     const Image& full = session->source;
@@ -1066,8 +1295,7 @@ bool tier_image(spk_session* session, const Tier& tier, Image& out, std::string&
         state.image = kept;
     }
     state.image_long_edge = edge;
-    out = state.image;
-    return true;
+    return lensed_tier(session, state, out, error);
 }
 
 // `static`, because this sits inside the `extern "C"` block with the entry
@@ -1077,7 +1305,8 @@ static std::string meter_key(const Params& params) {
     const Json values = read_params(params);
     std::string key;
     for (const char* name : kMeterKeyFields) key += values.at(name).dump() + ";";
-    return key;
+    // API-SPEC §21.5: the meter reads the lensed light.
+    return key + lens_key(params);
 }
 
 // The frame at the meter's own resolution: what the meter reads, and what
@@ -1091,9 +1320,12 @@ bool meter_frame(spk_session* session, Image& small, std::string& error) {
     // `meter_key` already stops it re-firing for a film, exposure or method
     // change. See the note in `params.hpp`: the meter must not follow the
     // preview size, which is the whole reason it has its own constant.
-    return tier_long_edge(session->params, kTiers[0]) == kMeterLongEdge
-        ? tier_image(session, kTiers[0], small, error)
-        : downscale(session->engine->gpu, session->source, kMeterLongEdge, small, error);
+    // Through the lens (API-SPEC §21.5), as every tier's source is: the live
+    // tier's own lensed image, or this downscale's.
+    if (tier_long_edge(session->params, kTiers[0]) == kMeterLongEdge) return tier_image(session, kTiers[0], small, error);
+    Image scaled;
+    return downscale(session->engine->gpu, session->source, kMeterLongEdge, scaled, error) &&
+           lens_image(session, scaled, false, small, error);
 }
 
 // The session's meter, computed on demand -- whichever render or solve needs
@@ -1222,8 +1454,36 @@ bool run_print_for(spk_session* session, const Image& negative, Image& rgb,
     return trace.success = session->pipeline->run_print(negative, rgb, progress, error);
 }
 
+// A negative that is about to be re-made gives up its pixels and keeps its plane.
+//
+// The film side ends by copying the negative into a file-backed plane the session
+// holds (RFC-020 §4.7). Freeing the old plane and mapping a new one of the same size
+// on every film render cost 45.6 ms at 45 MP -- 7.5 % of the render, in page faults
+// on a mapping the previous render had just filled (measured 2026-11-11,
+// `engine.keep_negative` under `SPEKTRALAB_NODE_TIMINGS`). The plane is the same
+// plane; only the pixels change.
+//
+// Safe to write into because nothing else names it: a negative lives in its
+// `TierState` and in locals of calls that hold the session's lock, and both the
+// places that retire one hold that lock. Bounded, because the old plane now stays
+// mapped while the film side runs: above `kSpareNegativeMaxBytes` (a 61 MP frame is
+// 733 MB) the plane is released as before, so RFC-020's 102 MP peak does not grow.
+constexpr size_t kSpareNegativeMaxBytes = size_t(1) << 30;
+
+void retire_negative(spk_session::TierState& state) {
+    if (state.negative.buf && state.negative.bytes() <= kSpareNegativeMaxBytes && !std::getenv("SPK_NO_SPARE_NEGATIVE"))
+        state.spare = std::move(state.negative);
+    state.negative = Image{};
+    state.has_negative = false;
+}
+
 bool negative_for(spk_session* session, const Tier& tier, Progress* progress, Image& out,
                   std::string& error) {
+    // RFC-052 §6.4, for every caller of the negative (a render, the LUT flips,
+    // the Digital Intermediate): a wire that names a set the session does not
+    // hold develops nothing, cached or not.
+    error = scene_layers_mismatch(session->params.camera.scene_layers, session->scene_layers.get());
+    if (!error.empty()) return false;
     spk_session::TierState& state = session->tiers[tier.name];
     if (state.has_negative) {
         MemoryEstimateTrace trace(session, "film", "hit", state.negative, 0);
@@ -1240,8 +1500,56 @@ bool negative_for(spk_session* session, const Tier& tier, Progress* progress, Im
     session->pipeline->set_auto_exposure_ev(
         camera.auto_exposure ? std::optional<double>(session->meter.evs.of(camera.auto_exposure_method))
                              : std::nullopt);
+    session->pipeline->set_scene_layers(session->scene_layers);
     Image negative;
+#ifdef __APPLE__
+    const char* checkpoint_mode = std::getenv("SPK_CHECKPOINT_MODE");
+    const bool checkpoint_enabled = !session->params.settings.striped &&
+        !(checkpoint_mode && std::strcmp(checkpoint_mode, "off") == 0);
+    if (checkpoint_enabled) {
+        Json key = read_params(session->params);
+        // Reconstruct rather than erase: unknown future fields conservatively
+        // invalidate. In particular scene_curve and halation's zero crossing
+        // are included. Session identity pins the source and loaded resources.
+        Json prefix = Json::object();
+        for (const auto& kv : key.fields()) {
+            if (kv.first != "grain_amount" && kv.first != "grain_active" && kv.first != "grain_sublayers_active")
+                prefix.set(kv.first, kv.second);
+        }
+        prefix.set("tier", Json(std::string(tier.name)));
+        prefix.set("width", Json(double(source.w))); prefix.set("height", Json(double(source.h)));
+        prefix.set("stage", Json(std::string("pre-grain-v1")));
+        const std::string cache_key = prefix.dump();
+        const bool previously_observed = session->observed_prefix_key == cache_key;
+        auto& slot = DiskCheckpoint::shared();
+        Image restored;
+        CheckpointInfo info;
+        const bool hit = slot.restore(session->session_id, cache_key, session->engine->gpu, restored, info);
+        if (hit && !session->pipeline->set_overscan_frame(info.frame_w, info.frame_h, error)) return false;
+        const bool probe = previously_observed && session->checkpoint_after_grain_edit;
+        auto observe = [&](const Image& image, double prefix_ms) {
+            session->observed_prefix_key = cache_key;
+            if (!probe) return;
+            CheckpointInfo saved;
+            saved.w = image.w; saved.h = image.h; saved.prefix_ms = prefix_ms;
+            session->pipeline->overscan_frame(saved.frame_w, saved.frame_h);
+            saved.exposure = session->pipeline->last_auto_exposure_ev();
+            slot.save(session->session_id, cache_key, session->engine->gpu, image, saved);
+        };
+        if (!session->pipeline->run_film_checkpoint(source, negative, hit ? &restored : nullptr,
+                                                   hit ? info.exposure : std::nullopt, observe, progress, error)) {
+            slot.release(session->session_id); return false;
+        }
+        session->checkpoint_after_grain_edit = false;
+    } else {
+        DiskCheckpoint::shared().release(session->session_id);
+        session->observed_prefix_key.clear();
+        session->checkpoint_after_grain_edit = false;
+        if (!run_film_for(session, source, negative, progress, error)) return false;
+    }
+#else
     if (!run_film_for(session, source, negative, progress, error)) return false;
+#endif
     state.applied_ev = session->pipeline->last_auto_exposure_ev();
     session->pipeline->overscan_frame(state.overscan_frame_w, state.overscan_frame_h);
     if (progress) progress->auto_exposure_ev = state.applied_ev;
@@ -1251,6 +1559,8 @@ bool negative_for(spk_session* session, const Tier& tier, Progress* progress, Im
     // never redrawn.
     gpu::Gpu* gpu = session->engine->gpu;
     if (!gpu->flush(error)) return false;
+    // What no node's timer sees (`SPEKTRALAB_NODE_TIMINGS`): the copy that keeps the negative.
+    const auto keep_started = std::chrono::steady_clock::now();
     Image kept;
     kept.h = negative.h; kept.w = negative.w; kept.c = 3;
     // The cached negative is the other holding RFC-020 §4.7 names: every
@@ -1283,7 +1593,27 @@ bool negative_for(spk_session* session, const Tier& tier, Progress* progress, Im
 // anything changing hands. So each render allocates, and the texture's own
 // reference to the buffer is what keeps the pixels alive for exactly as long
 // as the caller is looking at them.
-bool materialise(spk_session* session, const Image& rgb, spk_result* out, std::string& error) {
+// Nanoseconds the Mac has been awake. `steady_clock` is `CLOCK_MONOTONIC_RAW`
+// in Apple's libc++, which counts sleep: a render measured across a sleep
+// reads as one that took all night.
+uint64_t awake_ns() {
+#if defined(__APPLE__)
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#else
+    return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+#endif
+}
+
+// What `spk_progress` reports about a finished render's time, beside the
+// result's `elapsed_ms`. After `end_frame`, on the thread that rendered.
+void note_timing(spk_session* session, gpu::Gpu* gpu, uint64_t awake_started) {
+    session->progress.awake_ms = double(awake_ns() - awake_started) / 1e6;
+    session->progress.gpu = gpu->frame_stats();
+}
+
+bool materialise(spk_session* session, const Image& rgb, spk_result* out, std::string& error,
+                 Pipeline* encoder = nullptr) {
     gpu::Gpu* gpu = session->engine->gpu;
     // LUT previews and normalized DI also arrive here without run_print.
     // Bound their idle scratch before allocating the persistent packed result.
@@ -1295,10 +1625,23 @@ bool materialise(spk_session* session, const Image& rgb, spk_result* out, std::s
     if (!buffer) return false;
 
     const uint32_t meta[3] = {uint32_t(rgb.pixels()), rgb.w, stride};
-    bool ok = gpu->dispatch("spk_to_rgba16",
-                            {gpu::Arg::buf(rgb.buf), gpu::Arg::inline_bytes(meta, 3),
-                             gpu::Arg::buf(buffer)},
-                            rgb.pixels(), error) && gpu->flush(error);
+    // `encoder` is the pipeline that made `rgb` with its encode deferred (`set_defer_encode`):
+    // if it left one pending, this pass does it on the way to 16 bits.
+    gpu::BufferRef matrix;
+    uint32_t mode = 0;
+    bool ok;
+    if (encoder && encoder->take_pending_encode(matrix, mode)) {
+        const uint32_t meta_e[4] = {meta[0], meta[1], meta[2], mode};
+        ok = gpu->dispatch("spk_cctf_to_rgba16",
+                           {gpu::Arg::buf(rgb.buf), gpu::Arg::buf(matrix), gpu::Arg::inline_bytes(meta_e, 4),
+                            gpu::Arg::buf(buffer)},
+                           rgb.pixels(), error) && gpu->flush(error);
+    } else {
+        ok = gpu->dispatch("spk_to_rgba16",
+                           {gpu::Arg::buf(rgb.buf), gpu::Arg::inline_bytes(meta, 3),
+                            gpu::Arg::buf(buffer)},
+                           rgb.pixels(), error) && gpu->flush(error);
+    }
     if (ok) {
         out->width = rgb.w;
         out->height = rgb.h;
@@ -1332,13 +1675,23 @@ spk_status render_tier(spk_session* session, const char* tier_name, bool use_rep
     std::lock_guard<std::mutex> guard(session->lock);
     g_error.clear();
     std::memset(out, 0, sizeof *out);
+    select_stochastic_seed(session,std::nullopt);
+    // RFC-052 §6.4: refused before anything runs, reprint included, and as the
+    // caller's mistake rather than the GPU's.
+    if (std::string mismatch = scene_layers_mismatch(session->params.camera.scene_layers,
+                                                     session->scene_layers.get());
+        !mismatch.empty()) {
+        g_error = mismatch;
+        return SPK_ERR_USER;
+    }
 
     gpu::Gpu* gpu = session->engine->gpu;
     const auto started = std::chrono::steady_clock::now();
+    const uint64_t awake_started = awake_ns();
     session->progress = Progress{};
     session->progress.progress_id = "p" + std::to_string(next_id());
     // Opt-in, because turning it on serialises every node. See Progress.
-    session->progress.detailed = std::getenv("SPEKTRAFILM_NODE_TIMINGS") != nullptr;
+    session->progress.detailed = std::getenv("SPEKTRALAB_NODE_TIMINGS") != nullptr;
 
 #ifndef __APPLE__
     // A legacy explicit render requests a new print, so no later desktop
@@ -1359,8 +1712,7 @@ spk_status render_tier(spk_session* session, const char* tier_name, bool use_rep
         // negative and was identical to `spk_reprint` in everything but the
         // flag it reported -- which happened to look right, because a
         // shoot-layer `set_params` drops the negative before this is reached.
-        session->tiers[tier->name].negative = Image{};
-        session->tiers[tier->name].has_negative = false;
+        retire_negative(session->tiers[tier->name]);
     }
     Image negative, rgb;
     // Before anything runs, and from the tier image rather than from whatever
@@ -1369,7 +1721,7 @@ spk_status render_tier(spk_session* session, const char* tier_name, bool use_rep
     // may be one the *previous* pipeline made.
     Image tier_source;
     bool ok = tier_image(session, *tier, tier_source, error);
-    if (ok) session->pipeline->set_source_shape(tier_source.w, tier_source.h, session->source.w, session->source.h);
+    if (ok) session->pipeline->set_source_shape(tier_source.w, tier_source.h, session->native_w, session->native_h);
     if (ok) ok = negative_for(session, *tier, &session->progress, negative, error);
     // After the negative, which a film run lays out for itself: this is for
     // the cached one, whose layout the pipeline may never have made (a
@@ -1378,8 +1730,17 @@ spk_status render_tier(spk_session* session, const char* tier_name, bool use_rep
         const spk_session::TierState& state = session->tiers[tier->name];
         ok = session->pipeline->set_overscan_frame(state.overscan_frame_w, state.overscan_frame_h, error);
     }
+#ifdef __APPLE__
+    // This frame goes nowhere but the canvas buffer, so its encode waits for that pass.
+    session->pipeline->set_defer_encode(!session->params.settings.striped);
+#endif
     if (ok) ok = run_print_for(session, negative, rgb, &session->progress, error);
-    if (ok) ok = materialise(session, rgb, out, error);
+    session->pipeline->set_defer_encode(false);
+    const auto materialise_started = std::chrono::steady_clock::now();
+    if (ok) ok = materialise(session, rgb, out, error, session->pipeline.get());
+    if (session->progress.detailed)
+        session->progress.node_ms["engine.materialise"] += std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - materialise_started).count();
     gpu->end_frame();
 
     if (!ok) {
@@ -1388,6 +1749,7 @@ spk_status render_tier(spk_session* session, const char* tier_name, bool use_rep
     }
     out->elapsed_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - started).count();
+    note_timing(session, gpu, awake_started);
     out->reprint = use_reprint && had_negative ? 1 : 0;
     out->negative_was_cached = use_reprint && had_negative ? 1 : 0;
     std::snprintf(out->progress_id, sizeof out->progress_id, "%s",
@@ -1409,6 +1771,15 @@ spk_status spk_render(spk_session* session, const char* tier, spk_result* out) {
 }  // extern "C"
 
 #ifndef __APPLE__
+bool spk::view::scene_layers_match(spk_session* session,const std::string& stamp) {
+    if(!session)return false;
+    std::lock_guard<std::mutex> guard(session->lock);
+    return session->scene_layers?session->scene_layers->stamp==stamp:stamp.empty();
+}
+
+spk_engine* spk::view::create_cpu_engine(const char* resources) {
+    return create_engine(resources, nullptr, true);
+}
 namespace {
 constexpr size_t kResidencyChunkBytes = 8u * 1024u * 1024u;
 
@@ -1481,7 +1852,7 @@ bool spk::view::suspend(spk_session* session, std::string& error) {
                 slot.plane = it->second;
                 if (added) {
                     buffers.push_back(image.buf.get());
-                    snapshot->planes.push_back({gpu->size_bytes(image.buf.get())});
+                    snapshot->planes.push_back({gpu->storage_bytes(image.buf.get()),gpu->size_bytes(image.buf.get()),gpu->storage_is_f64(image.buf.get())});
                 }
             }
             return slot;
@@ -1498,7 +1869,7 @@ bool spk::view::suspend(spk_session* session, std::string& error) {
             const size_t size = snapshot->planes[p].bytes;
             for (size_t offset = 0; offset < size;) {
                 const size_t n = std::min(chunk.size(), size - offset);
-                if (!gpu->read(buffers[p], offset, chunk.data(), n, error)) return false;
+                if (!gpu->read_storage(buffers[p], offset, chunk.data(), n, error)) return false;
                 if ((wrote && residency_fault("write")) ||
                     std::fwrite(chunk.data(), 1, n, snapshot->file.get()) != n) {
                     error = "residency: failed to write temporary image; GPU data retained"; return false;
@@ -1547,7 +1918,7 @@ bool spk::view::resume(spk_session* session, std::string& error) {
         std::vector<uint8_t> chunk(kResidencyChunkBytes);
         bool read = false;
         for (const auto& plane : snapshot.planes) {
-            auto destination = gpu->alloc_persistent(plane.bytes, error);
+            auto destination = gpu->alloc_storage(plane.logical_bytes,plane.f64,error);
             if (!destination) return false;
             for (size_t offset = 0; offset < plane.bytes;) {
                 const size_t n = std::min(chunk.size(), plane.bytes - offset);
@@ -1557,8 +1928,7 @@ bool spk::view::resume(spk_session* session, std::string& error) {
                 }
                 // The upload staging is bounded. A persistent chunk avoids
                 // borrowing an oversized free render plane from the pool.
-                auto upload = gpu->upload_persistent(chunk.data(), n, error);
-                if (!upload || !gpu->copy(destination.get(), offset, upload.get(), 0, n, error)) return false;
+                if (!gpu->write_storage(destination.get(),offset,chunk.data(),n,error)) return false;
                 read = true; offset += n;
             }
             restored.push_back(std::move(destination));
@@ -1580,6 +1950,48 @@ bool spk::view::resume(spk_session* session, std::string& error) {
     } catch (const std::exception& e) {
         error = std::string("residency: resume failed: ") + e.what(); return false;
     }
+}
+
+spk_session* spk::view::fork_preview(spk_session* session, uint32_t long_edge,
+                                     const char* params_json, char** out_json, std::string& error) {
+    if (!session || long_edge < 64 || long_edge > 512) { error="style preview: long edge must be within 64..512"; return nullptr; }
+    if (session->temporary_preview) { error="style preview: requires a canonical decoded source"; return nullptr; }
+    Json requested;
+    if (!params_json || !Json::parse(params_json,requested,error) || !requested.is_object()) {
+        error="style preview: params must be an object"; return nullptr;
+    }
+    if (!resume(session,error)) return nullptr;
+    std::vector<float> pixels; uint32_t width=0,height=0,native_w=0,native_h=0; spk_engine* engine=nullptr;
+    {
+        std::lock_guard<std::mutex> guard(session->lock);
+        if (session->params.io.input_color_space!="ProPhoto RGB" || session->params.io.input_cctf_decoding ||
+            session->params.film_render.overscan.pair) {
+            error="style preview: requires a single desktop linear ProPhoto source"; return nullptr;
+        }
+        const Image& source=session->source;
+        if (!source.valid() || source.c!=3) { error="style preview: no decoded RGB source"; return nullptr; }
+        engine=session->engine; native_w=session->native_w; native_h=session->native_h;
+        const double scale=std::min(1.,double(long_edge)/std::max(source.w,source.h));
+        width=std::max(1u,uint32_t(source.w*scale)); height=std::max(1u,uint32_t(source.h*scale));
+        auto* gpu=engine->gpu; gpu->begin_frame();
+        struct EndFrame { gpu::Gpu* gpu; ~EndFrame(){gpu->end_frame();} } end{gpu};
+        Image small;small.w=width;small.h=height;small.c=3;
+        // Do not call downscale(): its anti-alias prefilter owns source-sized
+        // scratch. Style browsing only samples into the bounded output plane.
+        small.buf=gpu->alloc(small.bytes(),error); if(!small.buf)return nullptr;
+        const uint32_t shape[]={source.h,source.w,height,width};
+        if(!gpu->dispatch("spk_zoom_bilinear_mirror",{gpu::Arg::buf(source.buf),gpu::Arg::inline_bytes(shape,4),gpu::Arg::buf(small.buf)},small.pixels(),error)||!gpu->flush(error))return nullptr;
+        pixels.resize(small.elements());
+        if(!gpu->read(small.buf.get(),0,pixels.data(),small.bytes(),error))return nullptr;
+        requested.set(kProductDefaultsKey,Json(session->product_defaults));
+    }
+    // 800 is the public preview field's minimum; the source itself is <=512,
+    // so live rendering keeps the sampled size without another downscale.
+    requested.set("preview_long_edge",Json(800.));
+    spk_image image{pixels.data(),width,height,3};
+    auto* preview=open_preview(engine,&image,native_w,native_h,requested.dump().c_str(),out_json);
+    if(!preview)error=spk_last_error(engine);
+    return preview;
 }
 
 bool spk::view::render_source(spk_session* session, uint32_t long_edge, const std::string& display,
@@ -1607,7 +2019,7 @@ bool spk::view::render_source(spk_session* session, uint32_t long_edge, const st
     // Keep the decoded scene unchanged and never add a second lightness knee.
     char* text = nullptr; const float* cmax = nullptr; uint32_t count = 0;
     if (spk_output_transform(session->engine, "ProPhoto RGB", display.c_str(),
-            "{\"lightness_compression_active\":false}", &text, &cmax, &count) != SPK_OK) {
+            kOutputGamutPolicy, &text, &cmax, &count) != SPK_OK) {
         error = spk_last_error(session->engine); return false;
     }
     Json transform; const bool parsed = Json::parse(text, transform, error); spk_string_free(text);
@@ -1648,7 +2060,7 @@ bool spk::view::render_source(spk_session* session, uint32_t long_edge, const st
     if (!gpu->read(packed.get(), 0, next.pixels.data(), next.pixels.size(), error)) return false;
     next.readback_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - read).count();
     next.width = source.w; next.height = source.h;
-    next.source_width = session->source.w; next.source_height = session->source.h;
+    next.source_width = session->native_w; next.source_height = session->native_h;
     result = std::move(next); return true;
 }
 
@@ -1656,6 +2068,7 @@ bool spk::view::sample_source(spk_session* session, double x, double y, SourceSa
     if (!session || !std::isfinite(x) || !std::isfinite(y) || x < 0 || x > 1 || y < 0 || y > 1) {
         error = "neutral pick: invalid normalized source coordinates"; return false;
     }
+    if(session->temporary_preview){error="neutral pick requires canonical full promotion";return false;}
     if (!resume(session, error)) return false;
     std::lock_guard<std::mutex> guard(session->lock);
     const auto& image = session->source;
@@ -1723,6 +2136,7 @@ static bool di_view_table(spk_engine* engine, gpu::BufferRef& table, std::string
 // rewritten, and no intermediate image crosses the CPU boundary.
 static bool pair_layers(spk_session* session, const Tier& tier, const Image& source,
                         const spk::view::Request& request, const gpu::BufferRef& di_lut,
+                        double grain_chroma_finish,
                         Image& print, bool& layered, double& print_ms, double& post_ms,
                         std::string& error) {
     using namespace spk;
@@ -1762,10 +2176,14 @@ static bool pair_layers(spk_session* session, const Tier& tier, const Image& sou
             }
             layered|=layer.printed||layer.graded;
         }
+        // Spatial appearance must run on each independent grade before the
+        // composite; otherwise a right-hole edit changes the left/gap through
+        // the chroma filter's neighbourhood, even with a fixed film negative.
+        layered |= grain_chroma_finish > 0;
         if (!layered) return true;
         std::array<std::array<float,4>,2> rects{};
         auto& state=session->tiers[tier.name];
-        session->pipeline->set_source_shape(source.w,source.h,session->source.w,session->source.h);
+        session->pipeline->set_source_shape(source.w,source.h,session->native_w,session->native_h);
         if(!session->pipeline->set_overscan_frame(state.overscan_frame_w,state.overscan_frame_h,error))return false;
         Json gates=request.pair.at("gates");
         if(session->params.film_render.overscan.active) {
@@ -1796,7 +2214,9 @@ static bool pair_layers(spk_session* session, const Tier& tier, const Image& sou
         view::Request q; q.rgba16=true; q.target_space="ProPhoto RGB";
         auto grade=[&](const Image& input,const Json& adjustments,Image& output) {
             q.adjustments=adjustments; view::Result timing;
-            const bool ok=view::process(gpu,input,q,identity,nullptr,0,timing,error,di_lut,di_lut?65:0,&output);
+            Image blended=input;
+            if(request.film_strength!=1 && !session->pipeline->blend_view_source(source,input,request.film_strength,blended,error))return false;
+            const bool ok=view::process(gpu,blended,q,identity,nullptr,0,timing,error,di_lut,di_lut?65:0,&output,grain_chroma_finish);
             post_ms+=timing.post_ms; return ok;
         };
         Image base, images[2];
@@ -1835,6 +2255,9 @@ bool spk::view::render(spk_session* session, const Request& request, Result& res
                        std::string& error) {
     result = Result{};
     if (!session) { error = "view: session is null"; return false; }
+    if(session->temporary_preview&&(request.tier!="live"||request.export_intent||request.proof_long_edge||request.cineon)){
+        error="temporary RAW preview requires canonical full promotion";return false;
+    }
     if (!resume(session, error)) return false;
     const Tier* tier = find_tier(request.tier.c_str());
     if (!tier) { error = "view: unknown tier"; return false; }
@@ -1845,6 +2268,7 @@ bool spk::view::render(spk_session* session, const Request& request, Result& res
     std::lock_guard<std::mutex> guard(session->lock);
     if (request.no_film && request.cineon) { error = "view: no_film cannot write a Digital Intermediate"; return false; }
     const bool no_film = request.no_film;
+    if (!std::isfinite(request.film_strength) || request.film_strength<0 || request.film_strength>1) { error="view: invalid film strength"; return false; }
     if (no_film && (!request.pair.is_null() || session->params.film_render.overscan.pair)) {
         error = "view: no_film is unavailable for a half-frame pair"; return false;
     }
@@ -1856,7 +2280,9 @@ bool spk::view::render(spk_session* session, const Request& request, Result& res
     }
     auto* gpu = session->engine->gpu;
     gpu->begin_frame();
-    struct EndFrame { gpu::Gpu* gpu; ~EndFrame() { gpu->end_frame(); } } end{gpu};
+    gpu->set_cancelled(request.cancelled);
+    select_stochastic_seed(session,request.stochastic_seed);
+    struct EndFrame { gpu::Gpu* gpu; ~EndFrame() { gpu->set_cancelled({});gpu->end_frame(); } } end{gpu};
     session->progress = Progress{};
     session->progress.progress_id = "p" + std::to_string(next_id());
     session->progress.detailed = std::getenv("SPEKTRAFILM_NODE_TIMINGS") != nullptr;
@@ -1869,9 +2295,11 @@ bool spk::view::render(spk_session* session, const Request& request, Result& res
     if (!tier_image(session, *tier, source, error)) return false;
     auto& state = session->tiers[tier->name];
     uint32_t full_w = 0, full_h = 0;
-    if (no_film) { full_w = session->source.w; full_h = session->source.h; }
-    else if (!session->pipeline->full_output_size(session->source.w, session->source.h, full_w, full_h, error)) return false;
+    if (no_film) { full_w = session->native_w; full_h = session->native_h; }
+    else if (!session->pipeline->full_output_size(session->native_w, session->native_h, full_w, full_h, error)) return false;
     result.print_cached = !no_film && !request.cineon && state.view_print.valid();
+    session->progress.observer=[&request](double fraction){if(request.progress)request.progress(.7*fraction,"develop");};
+    struct ClearObserver{Progress& p;~ClearObserver(){p.observer={};}}clear_observer{session->progress};
     Image packed_print;
     if (no_film) {
         // Film geometry, exposure and randomness do not own the decode. Encode
@@ -1886,7 +2314,7 @@ bool spk::view::render(spk_session* session, const Request& request, Result& res
         if (!gpu->dispatch("spk_cctf_encode_matrix", {gpu::Arg::buf(source.buf), gpu::Arg::inline_bytes(identity, 9),
                 gpu::Arg::inline_bytes(meta, 2), gpu::Arg::buf(packed_print.buf)}, source.pixels(), error) || !gpu->flush(error)) return false;
     } else if (!result.print_cached) {
-        session->pipeline->set_source_shape(source.w, source.h, session->source.w, session->source.h);
+        session->pipeline->set_source_shape(source.w, source.h, session->native_w, session->native_h);
         Image negative, rgb;
         if (!negative_for(session, *tier, &session->progress, negative, error)) return false;
         if (request.cineon) {
@@ -1894,7 +2322,7 @@ bool spk::view::render(spk_session* session, const Request& request, Result& res
             Params params = session->params; params.io.digital_intermediate = true; params.io.scan_film = false;
             Pipeline pipeline(gpu, &session->engine->colour, &session->engine->blob, &session->engine->setup_cache);
             if (!pipeline.build(params, error)) return false;
-            pipeline.set_source_shape(source.w, source.h, session->source.w, session->source.h);
+            pipeline.set_source_shape(source.w, source.h, session->native_w, session->native_h);
             if (!pipeline.set_overscan_frame(state.overscan_frame_w, state.overscan_frame_h, error) ||
                 !(params.settings.striped ? pipeline.run_print_striped(negative, rgb, &session->progress, error)
                                           : pipeline.run_print(negative, rgb, &session->progress, error))) return false;
@@ -1946,8 +2374,11 @@ bool spk::view::render(spk_session* session, const Request& request, Result& res
     gpu::BufferRef di_lut;
     const bool di_view = !no_film && session->params.io.digital_intermediate && !session->params.io.scan_film &&
                          !session->params.film.info.is_positive();
+    if (di_view && !request.cineon && request.film_strength!=1) { error="view: film strength is unavailable for Digital Intermediate preview"; return false; }
     if ((request.cineon || di_view) && !di_view_table(session->engine, di_lut, error)) return false;
     if (request.cineon) {
+        try{for(const auto& mark:watermarks::decode(request.adjustments.at("watermarks")))if(mark.enabled&&mark.opacity>0){error="Cineon stores negative codes: use a Negative signature / logo instead of a finished-image watermark";return false;}}
+        catch(const std::exception& e){error=e.what();return false;}
         // The intermediate is where grading starts. Geometry is retained;
         // Post-Dev and display/output RGB transforms never touch its codes.
         Request raw = request; raw.adjustments = Json::object(); raw.adjustments.set("enabled", Json(false));
@@ -1982,15 +2413,26 @@ bool spk::view::render(spk_session* session, const Request& request, Result& res
         result.source_width = full_w; result.source_height = full_h;
         session->progress.done = true; return true;
     }
+    const auto& grain=session->params.film_render.grain;
+    const double grain_finish=!no_film && !di_view && request.finish_grain && grain.active &&
+        session->params.film.info.channel_model!="monochrome"
+        ? std::clamp(grain.amount,0.0,1.0)*request.film_strength : 0.0;
     bool pair_layered = false; double pair_print_ms = 0, pair_post_ms = 0;
-    if (!no_film && !pair_layers(session, *tier, source, request, di_lut, packed_print, pair_layered,
+    if (!no_film && !pair_layers(session, *tier, source, request, di_lut, grain_finish, packed_print, pair_layered,
                      pair_print_ms, pair_post_ms, error)) return false;
+    if (!no_film && !pair_layered && request.film_strength!=1) {
+        session->pipeline->set_source_shape(source.w,source.h,session->native_w,session->native_h);
+        if (!session->pipeline->set_overscan_frame(state.overscan_frame_w,state.overscan_frame_h,error))return false;
+        Image blended;
+        if (!session->pipeline->blend_view_source(source,packed_print,request.film_strength,blended,error))return false;
+        packed_print=std::move(blended);
+    }
     const bool map_display = request.target_space == "sRGB" || request.target_space == "Display P3";
     if (request.export_intent || map_display) {
         char* text = nullptr;
         // The film print already applied the working-space lightness shoulder.
         // Keep only the target chroma knee at file and SDR display boundaries.
-        if (spk_output_transform(session->engine, "ProPhoto RGB", request.target_space.c_str(), "{\"lightness_compression_active\":false}",
+        if (spk_output_transform(session->engine, "ProPhoto RGB", request.target_space.c_str(), kOutputGamutPolicy,
                                  &text, &cmax, &count) != SPK_OK) {
             error = spk_last_error(session->engine); return false;
         }
@@ -2006,6 +2448,32 @@ bool spk::view::render(spk_session* session, const Request& request, Result& res
         transform.set("proof", std::move(display));
     }
     Request final_request = request;
+    final_request.material_stock.clear();final_request.material_mm_per_pixel=0;
+    const std::string& selected_stock=session->params.film.info.stock;
+    const bool material_study=selected_stock=="research_double_x_5222"||selected_stock=="research_phoenix_200_gen1"||selected_stock=="research_ilford_ortho_plus_80"||selected_stock=="research_fujifilm_velvia_50"||selected_stock=="research_ilford_delta_3200";
+    if(!no_film&&material_study&&!request.adjustments.at("materialDetail").at(selected_stock).is_null()){
+        if(pair_layered){error="view: material spatial detail currently supports single photos";return false;}
+        // A cached print may follow a different tier. Restore the same physical
+        // pitch used by film rendering rather than reading the last tier's value.
+        session->pipeline->set_source_shape(source.w,source.h,session->native_w,session->native_h);
+        if(!session->pipeline->set_overscan_frame(state.overscan_frame_w,state.overscan_frame_h,error))return false;
+        final_request.material_stock=selected_stock;
+        final_request.material_mm_per_pixel=session->pipeline->pixel_size_um()/1000.;
+    }
+    {Mat3 matrix;if(!session->engine->colour.matrix_RGB_to_RGB("sRGB",session->params.io.output_color_space,"CAT02",matrix,error))return false;row_major(matrix,final_request.watermark_matrix.data());}
+    final_request.instant_stock.clear();
+    if(!no_film && request.instant_paper && session->params.film.info.support=="integral_reflection"){
+        final_request.instant_stock=session->params.film.info.stock;
+        Mat3 matrix;
+        if(!session->engine->colour.matrix_RGB_to_RGB("sRGB","ProPhoto RGB","CAT02",matrix,error))return false;
+        const double srgb[3][3]={{.72,.53,.20},{.64,.67,.70},{.025,.026,.028}};
+        for(int ink=0;ink<3;++ink){double linear[3],working[3];
+            for(int c=0;c<3;++c)linear[c]=session->engine->colour.cctf_decode(srgb[ink][c],"sRGB");
+            matrix.apply(linear,working);
+            for(int c=0;c<3;++c)final_request.instant_palette[ink*3+c]=float(working[c]);
+        }
+    }
+    if(request.progress)request.progress(.7,"grade");
     final_request.export_intent = request.export_intent || map_display;
     if (pair_layered) final_request.adjustments.set("enabled", Json(false));
     const gpu::BufferRef final_lut = pair_layered ? gpu::BufferRef{} : di_lut;
@@ -2014,12 +2482,35 @@ bool spk::view::render(spk_session* session, const Request& request, Result& res
         // apply the RGB scratch model to output conversion or CPU readback.
         MemoryEstimateTrace trace(session, request.export_intent ? "output-export" : "output-view",
                                   "miss", packed_print, MemoryEstimateTrace::kObserveOnly);
-        trace.success = process(gpu, packed_print, final_request, transform, cmax, count, result, error, final_lut, final_lut ? 65 : 0);
+        const double finish=pair_layered?0.0:grain_finish;
+        if(gpu->is_cpu()&&request.export_intent&&!request.cpu_output){
+            std::lock_guard<std::mutex> output_guard(session->engine->output_lock);
+            auto* hardware=session->engine->hardware_output();
+            std::string why=session->engine->output_error;
+            if(hardware)trace.success=process_hybrid(gpu,hardware,packed_print,final_request,transform,cmax,count,result,why,final_lut,final_lut?65:0,finish);
+            if(!trace.success){
+                // Only deterministic postprocessing is retried. The original
+                // FP64 physical result, grain realization and session survive.
+                if(request.cancelled&&request.cancelled()){error="GPU output cancelled";return false;}
+                Result fallback;Request cpu=final_request;cpu.cpu_output=true;
+                trace.success=process(gpu,packed_print,cpu,transform,cmax,count,fallback,error,final_lut,final_lut?65:0,nullptr,finish);
+                if(trace.success){
+                    fallback.output_fallback=why;
+                    fallback.print_ms=result.print_ms;fallback.print_cached=result.print_cached;
+                    result=std::move(fallback);
+                }
+            }
+        }else trace.success = process(gpu, packed_print, final_request, transform, cmax, count, result, error, final_lut, final_lut ? 65 : 0,
+                                     nullptr, finish);
         trace.output_payload_bytes = result.pixels.size();
         if (!trace.success) return false;
     }
     result.print_ms += pair_print_ms; result.post_ms += pair_post_ms;
-    result.source_width = full_w; result.source_height = full_h;
+    if(!final_request.instant_stock.empty()){
+        const double scale=std::max(double(full_w)/packed_print.w,double(full_h)/packed_print.h);
+        result.source_width=std::max(1u,uint32_t(std::lround(result.source_width*scale)));
+        result.source_height=std::max(1u,uint32_t(std::lround(result.source_height*scale)));
+    }else{result.source_width = full_w; result.source_height = full_h;}
     session->progress.done = true;
     return true;
 }
@@ -2072,7 +2563,7 @@ const PrintLut* prepare_lut(spk_session* session, const char* print_stock, const
     // The same ordering `render_tier` uses, and for the same reason: the film
     // side needs the frame's pixel pitch, and a pipeline rebuilt by a
     // print-layer edit has never seen one.
-    session->pipeline->set_source_shape(tier_source.w, tier_source.h, session->source.w, session->source.h);
+    session->pipeline->set_source_shape(tier_source.w, tier_source.h, session->native_w, session->native_h);
     if (!negative_for(session, tier, &session->progress, negative, error)) return nullptr;
     return lut;
 }
@@ -2268,6 +2759,7 @@ spk_status spk_preview_stock_lut(spk_session* session, const char* print_stock,
 
     gpu::Gpu* gpu = session->engine->gpu;
     const auto started = std::chrono::steady_clock::now();
+    const uint64_t awake_started = awake_ns();
     session->progress = Progress{};
     session->progress.progress_id = "p" + std::to_string(next_id());
 
@@ -2308,6 +2800,7 @@ spk_status spk_preview_stock_lut(spk_session* session, const char* print_stock,
 
     out->elapsed_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - started).count();
+    note_timing(session, gpu, awake_started);
     // Reported as a reprint because that is what it is -- the negative was
     // reused and only the print side was replaced.
     out->reprint = 1;
@@ -2341,6 +2834,7 @@ spk_status spk_export_di(spk_session* session, const char* print_stock, spk_resu
 
     gpu::Gpu* gpu = session->engine->gpu;
     const auto started = std::chrono::steady_clock::now();
+    const uint64_t awake_started = awake_ns();
     session->progress = Progress{};
     session->progress.progress_id = "p" + std::to_string(next_id());
 
@@ -2373,6 +2867,7 @@ spk_status spk_export_di(spk_session* session, const char* print_stock, spk_resu
 
     out->elapsed_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - started).count();
+    note_timing(session, gpu, awake_started);
     out->reprint = 1;
     out->negative_was_cached = 1;
     std::snprintf(out->progress_id, sizeof out->progress_id, "%s",
@@ -2397,6 +2892,7 @@ spk_status spk_render_digital_intermediate(spk_session* session, spk_result* out
     std::lock_guard<std::mutex> guard(session->lock);
     g_error.clear();
     std::memset(out, 0, sizeof *out);
+    if (out_json) *out_json = nullptr;
     if (session->params.film.info.is_positive()) {
         g_error = "a slide film has no orange mask and no negative to reverse, so it has no "
                   "Digital Intermediate";
@@ -2406,6 +2902,7 @@ spk_status spk_render_digital_intermediate(spk_session* session, spk_result* out
     spk_engine* engine = session->engine;
     gpu::Gpu* gpu = engine->gpu;
     const auto started = std::chrono::steady_clock::now();
+    const uint64_t awake_started = awake_ns();
     session->progress = Progress{};
     session->progress.progress_id = "p" + std::to_string(next_id());
 
@@ -2422,11 +2919,11 @@ spk_status spk_render_digital_intermediate(spk_session* session, spk_result* out
     Pipeline pipeline(gpu, &engine->colour, &engine->blob, &engine->setup_cache);
     bool ok = tier_image(session, kTiers[2], tier_source, error);
     if (ok) {
-        session->pipeline->set_source_shape(tier_source.w, tier_source.h, session->source.w, session->source.h);
+        session->pipeline->set_source_shape(tier_source.w, tier_source.h, session->native_w, session->native_h);
         ok = negative_for(session, kTiers[2], &session->progress, negative, error) &&
              pipeline.build(params, error);
         if (ok) {
-            pipeline.set_source_shape(tier_source.w, tier_source.h, session->source.w, session->source.h);
+            pipeline.set_source_shape(tier_source.w, tier_source.h, session->native_w, session->native_h);
             const spk_session::TierState& state = session->tiers[kTiers[2].name];
             ok = pipeline.set_overscan_frame(state.overscan_frame_w, state.overscan_frame_h, error);
         }
@@ -2442,6 +2939,7 @@ spk_status spk_render_digital_intermediate(spk_session* session, spk_result* out
 
     out->elapsed_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - started).count();
+    note_timing(session, gpu, awake_started);
     out->reprint = 1;
     out->negative_was_cached = 1;
     std::snprintf(out->progress_id, sizeof out->progress_id, "%s",
@@ -2454,6 +2952,120 @@ spk_status spk_render_digital_intermediate(spk_session* session, spk_result* out
         reply.set("printing_density_paper", Json(params.di_paper.info.stock));
         *out_json = dup_json(reply);
     }
+    return SPK_OK;
+}
+
+// RFC-052 §6.4, API-SPEC §23. The planes, gains and stamp of the session's
+// 场景 layers; the stamp the wire must then name is `scene_layers`.
+//
+// **What it drops is every tier's negative, and nothing else.** The decoded
+// source and the lens's kept copy (`TierState::lensed`) are before the node and
+// are not touched, nor is the meter, which must not see a layer (§6.2); so a
+// stroke costs a film run, never a decode or a lens pass. The pre-grain disk
+// checkpoint goes too: its key is the wire, and a host that handed a new plane
+// under a stamp it had used before would otherwise restore the old picture.
+spk_status spk_set_scene_layers(spk_session* session, const spk_scene_layer* layers, uint32_t count,
+                                const float frame_to_source[9], const char* stamp, char** out_json) {
+    if (out_json) *out_json = nullptr;
+    if (!session) { g_error = "session is null"; return SPK_ERR_INVALID_ARG; }
+    if (count > SceneLayerSet::kMaxLayers) {
+        g_error = "spk_set_scene_layers: " + std::to_string(count) + " layers; at most " +
+                  std::to_string(SceneLayerSet::kMaxLayers);
+        return SPK_ERR_INVALID_ARG;
+    }
+    if (count > 0 && !layers) { g_error = "spk_set_scene_layers: layers is null"; return SPK_ERR_INVALID_ARG; }
+    std::lock_guard<std::mutex> guard(session->lock);
+    g_error.clear();
+    spk_engine* engine = session->engine;
+    auto set = std::make_shared<SceneLayerSet>();
+    set->stamp = stamp ? stamp : "";
+    if (frame_to_source) {
+        for (int k = 0; k < 9; ++k) {
+            if (!std::isfinite(frame_to_source[k])) {
+                g_error = "spk_set_scene_layers: frame_to_source[" + std::to_string(k) + "] is not finite";
+                return SPK_ERR_INVALID_ARG;
+            }
+            set->frame_to_source[k] = double(frame_to_source[k]);
+        }
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        const spk_scene_layer& in = layers[i];
+        const std::string name = "spk_set_scene_layers: layer " + std::to_string(i) + ": ";
+        if (!in.plane) { g_error = name + "plane is null"; return SPK_ERR_INVALID_ARG; }
+        // 16384: past any plane §4.4's L_c (4096) or a raised one would make.
+        if (in.width == 0 || in.height == 0 || in.width > 16384 || in.height > 16384) {
+            g_error = name + std::to_string(in.width) + " x " + std::to_string(in.height) +
+                      " is not a plane (1 to 16384 a side)";
+            return SPK_ERR_INVALID_ARG;
+        }
+        if (!(std::isfinite(in.coverage) && in.coverage >= 0.0f && in.coverage <= 1.0f)) {
+            g_error = name + "coverage " + std::to_string(in.coverage) + " is outside [0, 1]";
+            return SPK_ERR_INVALID_ARG;
+        }
+        SceneLayerSet::Layer layer;
+        for (int c = 0; c < 3; ++c) {
+            if (!std::isfinite(in.log_gain[c])) { g_error = name + "log_gain is not finite"; return SPK_ERR_INVALID_ARG; }
+            layer.log_gain[c] = double(in.log_gain[c]);
+        }
+        std::string error;
+        const size_t bytes = size_t(in.width) * size_t(in.height) * sizeof(uint16_t);
+#ifdef __APPLE__
+        layer.plane = engine->gpu->borrow(in.plane, bytes, error);
+#else
+        // Off Apple the plane is the host's memory, copied to the device (Vulkan has no borrowed buffers
+        // here); padded to whole 32-bit words, which the kernel reads it as.
+        {
+            std::vector<uint16_t> copy(size_t(in.width) * in.height + 1, 0);
+            std::memcpy(copy.data(), in.plane, bytes);
+            layer.plane = engine->gpu->upload_persistent(copy.data(), ((bytes + 3) / 4) * 4, error);
+        }
+#endif
+        if (!layer.plane) { g_error = name + error; return SPK_ERR_INVALID_ARG; }
+        layer.width = in.width;
+        layer.height = in.height;
+        layer.coverage = double(in.coverage);
+        set->colour = set->colour || (layer.coverage > 0.0 && (layer.log_gain[0] != layer.log_gain[1] ||
+                                                               layer.log_gain[1] != layer.log_gain[2]));
+        set->plane_bytes += bytes;
+        set->layers.push_back(std::move(layer));
+    }
+    Mat3 cone;
+    std::string error;
+    if (!scene_layer_cone_matrix(engine->colour, session->params.io.input_color_space, cone, error)) {
+        g_error = error;
+        return SPK_ERR_INTERNAL;
+    }
+
+    // The old set's planes are given back here, by the session and by the
+    // pipeline both: "retained until the next call".
+    session->scene_layers = set;
+    session->pipeline->set_scene_layers(set);
+    for (auto& kv : session->tiers)
+        if (kv.second.has_negative) retire_negative(kv.second);
+#ifdef __APPLE__
+    session->checkpoint_after_grain_edit = false;
+    session->observed_prefix_key.clear();
+    DiskCheckpoint::shared().release(session->session_id);
+#endif
+
+    Json out = Json::object();
+    out.set("stamp", Json(set->stamp));
+    out.set("count", Json(double(count)));
+    out.set("colour", Json(set->colour));
+    out.set("plane_bytes", Json(double(set->plane_bytes)));
+    out.set("working_space", Json(session->params.io.input_color_space));
+    const auto row = [](const double m[9]) {
+        Json a = Json::array();
+        for (int k = 0; k < 9; ++k) a.push(Json(m[k]));
+        return a;
+    };
+    double cm[9], ci[9];
+    row_major(cone, cm);
+    row_major(cone.inverse(), ci);
+    out.set("rgb_to_cone", row(cm));
+    out.set("cone_to_rgb", row(ci));
+    out.set("frame_to_source", row(set->frame_to_source));
+    if (out_json) *out_json = dup_json(out);
     return SPK_OK;
 }
 
@@ -2481,6 +3093,16 @@ spk_status spk_set_params(spk_session* session, const char* params_delta_json, c
     }
 #endif
     const bool stock_change = delta.has("film_stock") || delta.has("print_stock");
+    if (session->params.film.info.support == "integral_reflection" && !stock_change) {
+        const bool incompatible = (delta.has("scan_film") && !delta.at("scan_film").as_bool()) ||
+            (delta.has("digital_intermediate") && delta.at("digital_intermediate").as_bool()) ||
+            (delta.has("overscan_active") && delta.at("overscan_active").as_bool()) ||
+            (delta.has("date_imprint_active") && delta.at("date_imprint_active").as_bool());
+        if (incompatible) {
+            g_error = "instant reflection studies require their integrated receiving layer and cannot use DI, roll-film overscan or date imprints";
+            return SPK_ERR_USER;
+        }
+    }
     const bool rebuild = stock_change || delta_needs_rebuild(delta);
     // The live tier is the one piece of cached state a print-layer field can
     // invalidate: `preview_long_edge` changes both the size of its image and
@@ -2489,6 +3111,7 @@ spk_status spk_set_params(spk_session* session, const char* params_delta_json, c
     // compare against.
     const uint32_t live_edge_before = tier_long_edge(session->params, kTiers[0]);
 
+    Params updated = session->params;
     if (stock_change) {
         // A stock change rebuilds the parameter tree, because it needs a
         // profile load and a fresh digest. `settings` is carried across
@@ -2519,25 +3142,41 @@ spk_status spk_set_params(spk_session* session, const char* params_delta_json, c
         // schema row to be read back through.
         apply_product_defaults(fresh, session->product_defaults);
         if (!digest(fresh, engine->neutral_filters, error)) { g_error = error; return SPK_ERR_USER; }
-        session->params = fresh;
+        updated = std::move(fresh);
     } else {
-        apply_delta(session->params, delta);
+        apply_delta(updated, delta);
         // The one field whose meaning is a preset rather than a number: no
         // digest runs on this path, so the preset is re-read here.
-        if (delta.has("antihalation_removed")) apply_halation_preset(session->params);
+        if (delta.has("antihalation_removed")) apply_halation_preset(updated);
     }
 
     if (rebuild) {
         std::string error;
         auto pipeline = std::make_unique<Pipeline>(engine->gpu, &engine->colour, &engine->blob,
                                                    &engine->setup_cache);
-        if (!pipeline->build(session->params, error)) { g_error = error; return SPK_ERR_USER; }
+        if (!pipeline->build(updated, error)) { g_error = error; return SPK_ERR_USER; }
         session->pipeline = std::move(pipeline);
     } else {
         // The live path: written straight onto the pipeline's own copy, which
         // re-derives the enlarger's cheap constants on the next print run.
         session->pipeline->apply_live_delta(delta);
     }
+
+    session->params = std::move(updated);
+#ifdef __APPLE__
+    bool only_grain = !delta.fields().empty();
+    for (const auto& kv : delta.fields())
+        if (kv.first != "grain_amount" && kv.first != "grain_active" && kv.first != "grain_sublayers_active") only_grain = false;
+    if (only_grain) {
+        session->checkpoint_after_grain_edit = true;
+    } else if (!delta.fields().empty()) {
+        // A stock reload with the same ID must also invalidate: it may have
+        // loaded a changed profile. No old checkpoint survives a non-grain edit.
+        session->checkpoint_after_grain_edit = false;
+        session->observed_prefix_key.clear();
+        DiskCheckpoint::shared().release(session->session_id);
+    }
+#endif
 
     // `preview_long_edge` is print-layer, but it is not free: the live tier's
     // image and its negative were made at the old edge, and a tier map keyed
@@ -2551,10 +3190,8 @@ spk_status spk_set_params(spk_session* session, const char* params_delta_json, c
     if (shoot || (stock_change && delta.has("film_stock"))) {
         for (auto& kv : session->tiers) {
             if (kv.second.has_negative) {
-                // Dropping the handle is the whole of it: the buffer goes back
-                // to the pool for the film side to reuse on the re-render.
-                kv.second.negative = Image{};
-                kv.second.has_negative = false;
+                // The pixels are stale; the plane is what the re-render writes into.
+                retire_negative(kv.second);
             }
         }
     }
@@ -2600,6 +3237,7 @@ constexpr double kRampLo = -12.0, kRampHi = 12.0;
 Params medium_probe_params(const Params& session) {
     Params p = session;
     p.camera.auto_exposure = false;
+    p.camera.exposure_baseline_ev = 0.0;
     p.camera.scene_latitude.active = false;
     p.film_render.grain.active = false;
     p.film_render.grain.sublayers_active = false;
@@ -2607,6 +3245,11 @@ Params medium_probe_params(const Params& session) {
     // The ramp is the medium, not a frame of film: no rebate, no date.
     p.film_render.overscan.active = false;
     p.film_render.date_imprint.active = false;
+    // Nor a leak or the lens in front of it (API-SPEC §21): the medium is the film's.
+    p.film_render.leak.kind = "off";
+    p.film_render.leak.edge = 0.0;
+    p.camera.diffusion_filter.active = false;
+    p.camera.lens_aberrations.active = false;
     p.print_render.glare.active = false;
     p.print_render.contrast_mask.active = false;
     p.print_render.edr_enabled = false;
@@ -2614,6 +3257,37 @@ Params medium_probe_params(const Params& session) {
     p.io.input_cctf_decoding = false;
     p.io.output_cctf_encoding = false;
     p.settings.striped = false;
+    // RFC-035 §5.3: the medium is the film and paper's own, not the person's
+    // edit of the scene. The Decode curve is a choice drawn *against* this
+    // window, so measuring the window through it moved the reference under the
+    // point being dragged (measured 2026-10-25: a +1 stop lift moved both lines
+    // a stop, -4.63/+2.40 -> -5.63/+1.40). And Film Exposure is taken out where
+    // it is a pure shift: with the enlarger not re-timed for it (the product,
+    // `print_exposure_compensation = false`) the window at c is the window at 0
+    // moved by -c to the 1e-4 stop (-4.6277/+2.3976 -> -5.6277/+1.3976), so the
+    // probe runs once per film and paper and the reply shifts it
+    // (`spk_scene_latitude`). With the enlarger re-timed (the reference) c
+    // changes the window's shape, not only its place (-4.63/+2.40 ->
+    // -5.20/+2.37), so there the probe keeps c and the shift is 0.
+    p.camera.scene_curve.clear();
+    p.camera.scene_watermarks.clear();
+    // RFC-052 §6.2: nor through the person's 场景 layers, which are a local
+    // edit of the scene; the probe's pipeline holds none, so a stamp left on
+    // would refuse it.
+    p.camera.scene_layers.clear();
+    if (!p.enlarger.print_exposure_compensation) p.camera.exposure_compensation_ev = 0.0;
+    // A slide's HDR scan (API-SPEC §19.1) is an output choice made over the
+    // film, not the film: the stretch puts the clear base at page white, the
+    // headroom and its output scale make the HDR rendition. Measured
+    // 2026-11-06 on Provia 100F scanned: left in, the stretch moved the
+    // medium's highlight boundary +2.08 -> +2.15 EV and H 4 x1/4 to +3.94, so
+    // turning Enable HDR on moved the slide's Scene Placement window and its
+    // gain curve, and the HDR rendition re-probed on every switch. The seed
+    // draws a grain the probe has off; it would only split the key.
+    p.io.scan_hdr_headroom = 0.0;
+    p.io.scan_hdr_stretch = false;
+    p.io.scan_hdr_output_scale = 1.0;
+    p.settings.film_seed = 0;
     return p;
 }
 
@@ -2666,6 +3340,54 @@ bool probe_medium(spk_session* session, slm::Medium& out, std::string& error) {
                          to_xyz.m[1][2] * light(q[2])) / double(rgb.h);
         }
     return slm::read_boundaries(out, error);
+}
+
+// The session's medium, probed once per `key` and kept on the session: keyed
+// on every wire field the probe reads, after the probe's own overrides -- so a
+// crop or a grain toggle does not re-probe, and a paper, filter or Exp. Comp.
+// change does. The caller holds `session->lock` and a GPU frame. Shared by
+// `spk_scene_latitude` and `spk_session_hdr_curve`, which therefore read one
+// measurement of one medium, never two.
+bool ensure_medium(spk_session* session, std::string& key, std::string& error) {
+    key = read_params(medium_probe_params(session->params)).dump() +
+          (session->product_defaults ? "|product" : "|reference") + "|" + spk_build_info();
+    auto& cache = session->scene_latitude;
+    if (cache.medium_key == key && cache.medium.valid) return true;
+    const bool ok = probe_medium(session, cache.medium, error);
+    cache.medium_key = ok ? key : std::string();
+    return ok;
+}
+
+// The cached medium on the reply's one axis: stops about the metered
+// mid-grey, **before** Film Exposure, as the scene statistic is. The probe ran
+// at `probe_ev` (0, or c where the enlarger re-times; `medium_probe_params`),
+// so on that axis the medium is the probe's moved by -(c - probe_ev). (An out
+// parameter, not a return: this block has C linkage.)
+void medium_on_scene_axis(const spk_session* session, slm::Medium& medium) {
+    const double exposure_ev = session->params.camera.exposure_compensation_ev;
+    const double probe_ev = medium_probe_params(session->params).camera.exposure_compensation_ev;
+    medium = session->scene_latitude.medium;
+    if (const double shift = probe_ev - exposure_ev; shift != 0.0) {
+        for (double& e : medium.ev) e += shift;
+        medium.shadow_ev += shift;
+        medium.highlight_ev += shift;
+    }
+}
+
+// The ramp as the reply carries it: every 8th of the probe's 1024 samples,
+// 128 points. `spk_session_hdr_curve` reads exactly these samples, on the
+// medium's own axis (before `medium_on_scene_axis`'s shift), so its curve is
+// the one a client would compute from `medium.ramp_ev + medium_shift_ev` /
+// `ramp_y` (the reference `A_H4` tables were made from this reply at Exp. Comp. 0,
+// where the shift is 0; `medium_ramps.py`).
+constexpr size_t kRampReplyStride = 8;
+void reply_ramp(const slm::Medium& medium, std::vector<double>& ev, std::vector<double>& y) {
+    ev.clear();
+    y.clear();
+    for (size_t i = 0; i < medium.ev.size(); i += kRampReplyStride) {
+        ev.push_back(medium.ev[i]);
+        y.push_back(medium.y[i]);
+    }
 }
 
 Json side_json(const slm::Side& s) {
@@ -2733,8 +3455,22 @@ spk_status spk_overscan_geometry(spk_session* session, char** out_json) {
     return SPK_OK;
 }
 
+spk_status spk_overscan_formats(char** out_json) {
+    if (!out_json) { g_error = "out_json is null"; return SPK_ERR_INVALID_ARG; }
+    g_error.clear();
+    Json reply;
+    std::string parse_error;
+    if (!Json::parse(spk::Pipeline::overscan_formats_json(), reply, parse_error)) {
+        g_error = "overscan formats: " + parse_error;
+        return SPK_ERR_INTERNAL;
+    }
+    *out_json = dup_json(reply);
+    return SPK_OK;
+}
+
 spk_status spk_scene_latitude(spk_session* session, const char* request_json, char** out_json) {
     if (!session) { g_error = "session is null"; return SPK_ERR_INVALID_ARG; }
+    if(session->temporary_preview){g_error="scene latitude requires canonical full promotion";return SPK_ERR_USER;}
     Json request = Json::object();
     if (request_json && *request_json) {
         std::string parse_error;
@@ -2748,6 +3484,9 @@ spk_status spk_scene_latitude(spk_session* session, const char* request_json, ch
 
     // The curve's own settings come from the request when given, else from the
     // session -- so a Fit can be asked "what if m were 3" without committing it.
+    if (session->params.io.divere_inversion) {
+        g_error = "scene latitude is not calibrated for the DiVERE scan experiment"; return SPK_ERR_USER;
+    }
     SceneLatitudeParams base = session->params.camera.scene_latitude;
     if (request.at("rolloff").is_number()) base.rolloff = request.at("rolloff").as_double();
     if (request.at("max_lift").is_number()) base.max_lift = request.at("max_lift").as_double();
@@ -2774,24 +3513,17 @@ spk_status spk_scene_latitude(spk_session* session, const char* request_json, ch
     std::string error;
     bool ok = true;
 
-    // The medium: keyed on every wire field the probe reads, after the probe's
-    // own overrides -- so a crop or a grain toggle does not re-probe, and a
-    // paper, filter or Exp. Comp. change does.
-    const std::string medium_key = read_params(medium_probe_params(session->params)).dump() +
-                                   (session->product_defaults ? "|product" : "|reference") + "|" +
-                                   spk_build_info();
+    // The medium (`ensure_medium`: one probe per medium key).
+    std::string medium_key;
+    ok = ensure_medium(session, medium_key, error);
     auto& cache = session->scene_latitude;
-    if (cache.medium_key != medium_key || !cache.medium.valid) {
-        ok = probe_medium(session, cache.medium, error);
-        cache.medium_key = ok ? medium_key : std::string();
-    }
 
     // The scene: the meter's frame, through the node's upstream nodes and the
     // session's one auto-exposure EV, on the requested norm.
     if (ok) ok = ensure_meter(session, error);
     if (ok) {
         const CameraParams& cam = session->params.camera;
-        const double ev = cam.auto_exposure ? session->meter.evs.of(cam.auto_exposure_method) : 0.0;
+        const double ev = cam.auto_exposure ? session->meter.evs.of(cam.auto_exposure_method) : cam.exposure_baseline_ev;
         char ev_text[64];
         std::snprintf(ev_text, sizeof ev_text, "%.17g", ev);
         // One frame of a pair: the scene is measured inside `region` only
@@ -2804,14 +3536,31 @@ spk_status spk_scene_latitude(spk_session* session, const char* request_json, ch
         }
         char region_text[160];
         std::snprintf(region_text, sizeof region_text, "|%.6f,%.6f,%.6f,%.6f", region[0], region[1], region[2], region[3]);
+        // RFC-051: the after-transform rows are read with the scene, so its key
+        // carries what they read -- the placement as committed, the Decode
+        // curve, and Film Exposure (the curve's table is read at E + c).
+        const SceneLatitudeParams& sl = cam.scene_latitude;
+        char transform_text[512];
+        std::snprintf(transform_text, sizeof transform_text,
+                      "|t%d,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%d,%.17g,%.17g,%.17g,%.17g,%.17g|",
+                      int(sl.active), sl.highlight_knee, sl.highlight_room, sl.shadow_knee, sl.shadow_room,
+                      sl.rolloff, sl.max_lift, sl.split, int(sl.b_active), sl.b_highlight_knee,
+                      sl.b_highlight_room, sl.b_shadow_knee, sl.b_shadow_room, cam.exposure_compensation_ev);
         const std::string scene_key = meter_key(session->params) + base.norm + "|" + ev_text +
-                                      (has_region ? region_text : "");
+                                      (has_region ? region_text : "") + transform_text + sl.norm + "|" +
+                                      cam.scene_curve;
         if (cache.scene_key != scene_key) {
             Image small;
             std::vector<double> E;
+            std::array<std::vector<double>, 3> channels;
+            Pipeline::SceneSample curved;
             ok = meter_frame(session, small, error);
             if (ok && base.norm == session->params.camera.scene_latitude.norm) {
-                ok = session->pipeline->scene_latitude_sample(small, ev, E, error, has_region ? region : nullptr);
+                // Only the session's own pipeline is the render's transform: a
+                // "what if" on another norm (below) would place on that norm, so
+                // it carries no after-transform rows.
+                ok = session->pipeline->scene_latitude_sample(small, ev, E, error, has_region ? region : nullptr,
+                                                              &channels, &curved);
             } else if (ok) {
                 // The sample reads the norm from its pipeline's params, so a
                 // "what if" on another norm gets a pipeline of its own rather
@@ -2820,10 +3569,17 @@ spk_status spk_scene_latitude(spk_session* session, const char* request_json, ch
                 p.camera.scene_latitude.norm = base.norm;
                 Pipeline sampler(gpu, &session->engine->colour, &session->engine->blob,
                                  &session->engine->setup_cache);
-                ok = sampler.build(p, error) && sampler.scene_latitude_sample(small, ev, E, error, has_region ? region : nullptr);
+                ok = sampler.build(p, error) && sampler.scene_latitude_sample(small, ev, E, error, has_region ? region : nullptr, &channels);
             }
             if (ok) {
                 cache.scene = slm::scene_stats(std::move(E));
+                for (int c = 0; c < 3; ++c)
+                    cache.scene.channel_histogram[size_t(c)] = slm::stop_histogram(channels[size_t(c)]);
+                cache.curved_present = curved.present;
+                cache.curved_histogram = curved.present ? slm::stop_histogram(curved.E) : std::vector<double>();
+                for (int c = 0; c < 3; ++c)
+                    cache.curved_channel_histogram[size_t(c)] =
+                        curved.present ? slm::stop_histogram(curved.channels[size_t(c)]) : std::vector<double>();
                 cache.scene_key = scene_key;
             }
         }
@@ -2832,7 +3588,14 @@ spk_status spk_scene_latitude(spk_session* session, const char* request_json, ch
     if (!ok) { g_error = error; return SPK_ERR_GPU; }
     if (cache.scene.samples == 0) { g_error = "scene latitude: the frame has no positive pixels"; return SPK_ERR_USER; }
 
-    const slm::Medium& medium = cache.medium;
+    // The reply keeps one axis, the node's: stops about the metered mid-grey,
+    // **before** Film Exposure, as the scene statistic is (Scene Placement's
+    // knees are solved on it, here and in the app; `medium_on_scene_axis`).
+    // On the film's own axis -- the Decode curve's (RFC-035) -- every stop in
+    // the reply is `exposure_ev` = c higher.
+    const double exposure_ev = session->params.camera.exposure_compensation_ev;
+    slm::Medium medium;
+    medium_on_scene_axis(session, medium);
     const slm::SceneStats& scene = cache.scene;
     const slm::Suggestion suggestion = slm::suggest(medium, scene, margin, base, at);
     const double nh = request.at("highlight_pull_back").is_number()
@@ -2848,9 +3611,13 @@ spk_status spk_scene_latitude(spk_session* session, const char* request_json, ch
     m.set("y_black", Json(medium.y_black));
     m.set("y_white", Json(medium.y_white));
     Json ramp_ev = Json::array(), ramp_y = Json::array();
-    for (size_t i = 0; i < medium.ev.size(); i += 8) {   // 128 points: enough to draw
-        ramp_ev.push(Json(medium.ev[i]));
-        ramp_y.push(Json(medium.y[i]));
+    {
+        std::vector<double> rev, ry;
+        reply_ramp(medium, rev, ry);   // 128 points: enough to draw
+        for (size_t i = 0; i < rev.size(); ++i) {
+            ramp_ev.push(Json(rev[i]));
+            ramp_y.push(Json(ry[i]));
+        }
     }
     m.set("ramp_ev", std::move(ramp_ev));
     m.set("ramp_y", std::move(ramp_y));
@@ -2868,6 +3635,30 @@ spk_status spk_scene_latitude(spk_session* session, const char* request_json, ch
     hist.set("hi_ev", Json(slm::SceneStats::kHi));
     for (double v : scene.histogram) bins.push(Json(v));
     hist.set("fractions", std::move(bins));
+    // RFC-035 §5.2: each channel's own stops about the same mid-grey, on the
+    // same bins, before Scene Placement (there is no placed form of these).
+    static const char* const kChannelKeys[3] = {"fractions_r", "fractions_g", "fractions_b"};
+    for (int c = 0; c < 3; ++c) {
+        Json row = Json::array();
+        for (double v : scene.channel_histogram[size_t(c)]) row.push(Json(v));
+        hist.set(kChannelKeys[c], std::move(row));
+    }
+    hist.set("exposure_ev", Json(exposure_ev));
+    // RFC-051: the same frame after the scene transform the render applies
+    // before the film -- the committed Scene Placement, then the Decode curve
+    // -- through the render's own nodes, on the same bins and axis. Absent
+    // when the session has neither.
+    if (cache.curved_present) {
+        Json row = Json::array();
+        for (double v : cache.curved_histogram) row.push(Json(v));
+        hist.set("curved_fractions", std::move(row));
+        static const char* const kCurvedKeys[3] = {"curved_fractions_r", "curved_fractions_g", "curved_fractions_b"};
+        for (int c = 0; c < 3; ++c) {
+            Json r = Json::array();
+            for (double v : cache.curved_channel_histogram[size_t(c)]) r.push(Json(v));
+            hist.set(kCurvedKeys[c], std::move(r));
+        }
+    }
     // The same frame after the requested pull-backs (the UI's latitude graph),
     // on the same bins. Absent for a refused fit: there is no curve to show.
     if (f.valid()) {
@@ -2931,8 +3722,167 @@ spk_status spk_scene_latitude(spk_session* session, const char* request_json, ch
     return SPK_OK;
 }
 
+// PRD/HDR-PORT-PLAN-2026-11-06 D1/D2: Enable HDR's gain curve, the session's
+// own. Family A (`core/hdr_curves.hpp`) on the medium `spk_scene_latitude`
+// measures -- the same cached probe, the same 128 samples, on the medium's own
+// axis (below) -- plus the grain-aware tables over it. Never renders a frame; the
+// first call for a medium costs the probe (one 1024 x 8 ramp through the
+// pipeline), every later one is the arithmetic or the cache.
+spk_status spk_session_hdr_curve(spk_session* session, const char* request_json, char** out_json) {
+    if (!session || !out_json) { g_error = "session and out_json must not be null"; return SPK_ERR_INVALID_ARG; }
+    *out_json = nullptr;
+    Json request = Json::object();
+    if (request_json && *request_json) {
+        std::string parse_error;
+        if (!Json::parse(request_json, request, parse_error) || !request.is_object()) {
+            g_error = "hdr curve request: " + (parse_error.empty() ? "not an object" : parse_error);
+            return SPK_ERR_INVALID_ARG;
+        }
+    }
+    // A closed set of keys: a misspelt `clip_ev` would otherwise be a plain
+    // curve that looks like an eased one.
+    for (const auto& kv : request.fields()) {
+        if (kv.first != "headroom" && kv.first != "clip_ev" && kv.first != "include_ramp") {
+            g_error = "hdr curve request: unknown key '" + kv.first + "' (headroom, clip_ev, include_ramp)";
+            return SPK_ERR_USER;
+        }
+    }
+    const Json& jh = request.at("headroom");
+    const Json& jc = request.at("clip_ev");
+    const Json& jr = request.at("include_ramp");
+    if ((!jh.is_null() && !jh.is_number()) || (!jc.is_null() && !jc.is_number()) ||
+        (!jr.is_null() && !jr.is_bool())) {
+        g_error = "hdr curve request: headroom and clip_ev are numbers, include_ramp a bool";
+        return SPK_ERR_USER;
+    }
+    const double headroom = jh.as_double(kHdrDefaultHeadroom);
+    const bool has_clip = jc.is_number();
+    const double clip_ev = jc.as_double(0.0);
+    const bool include_ramp = jr.as_bool(false);
+    if (!(headroom >= kHdrMinHeadroom && headroom <= kHdrMaxHeadroom)) {
+        g_error = "hdr curve request: headroom must be in [1.0001, 16]";
+        return SPK_ERR_USER;
+    }
+    if (has_clip && !(std::isfinite(clip_ev) && clip_ev >= -24.0 && clip_ev <= 24.0)) {
+        g_error = "hdr curve request: clip_ev must be finite, in [-24, 24] stops";
+        return SPK_ERR_USER;
+    }
+
+    std::lock_guard<std::mutex> guard(session->lock);
+    g_error.clear();
+    const Params& p = session->params;
+    // Where there is no picture for a gain to lift, refuse rather than hand back
+    // a curve. (Apply Film Emulation off never reaches the engine: the app shows
+    // Apple's own decode and opens no session for it.)
+    if (p.io.digital_intermediate && !p.io.scan_film && !p.film.info.is_positive()) {
+        g_error = "hdr curve: the session renders a Digital Intermediate (Cineon log codes, not a "
+                  "picture), so there is no print for a gain to lift";
+        return SPK_ERR_USER;
+    }
+    // The medium is probed with EDR off (`medium_probe_params`) and the EDR
+    // stretch moves the picture's real knee and white, so a curve here would be
+    // read at the wrong knee (PRD/hdr-port-maps desktop-engine-hdr §4). The
+    // pipeline ignores EDR on a scan, so a scan is not refused for it.
+    if (p.print_render.edr_enabled && !p.io.scan_film) {
+        g_error = "hdr curve: extended_dynamic_range is on; the curve is measured on the print without "
+                  "it, so it would not fit this picture (turn one of the two off)";
+        return SPK_ERR_USER;
+    }
+
+    gpu::Gpu* gpu = session->engine->gpu;
+    gpu->begin_frame();
+    std::string error, medium_key;
+    const bool probed = ensure_medium(session, medium_key, error);
+    gpu->end_frame();
+    if (!probed) { g_error = "hdr curve: " + error; return SPK_ERR_GPU; }
+
+    char tail[192];
+    std::snprintf(tail, sizeof tail, "|ev=%.17g|H=%.17g|clip=%s%.17g|ramp=%d",
+                  p.camera.exposure_compensation_ev, headroom, has_clip ? "" : "none", has_clip ? clip_ev : 0.0,
+                  include_ramp ? 1 : 0);
+    const std::string key = medium_key + tail;
+    if (const auto hit = session->hdr_curves.find(key); hit != session->hdr_curves.end()) {
+        *out_json = static_cast<char*>(std::malloc(hit->second.size() + 1));
+        if (!*out_json) { g_error = "hdr curve: out of memory"; return SPK_ERR_RESOURCE; }
+        std::memcpy(*out_json, hit->second.c_str(), hit->second.size() + 1);
+        return SPK_OK;
+    }
+
+    // Family A runs on **the medium's own axis** -- the probe's, mid-grey where
+    // the probe exposed it -- never on the reply's. The gain is a function of
+    // the SDR pixel's Y, and in the product (the enlarger not re-timed) Exp.
+    // Comp. is a pure shift along the medium (`medium_probe_params`), so a
+    // pixel of a given Y sits at one point of the medium at every c and must
+    // get one gain. On the reply's axis the model read gamma0 and the knee at
+    // the *scene's* mid-grey, wherever c put it on the medium (measured
+    // 2026-11-06: the table moved 0.6-1.4 stop at c = +-1, +-2; at c = -6 the
+    // knee landed in the paper's toe and lifted every tone 1.6 stop; past
+    // +-4 the -6 ... +8 grid cut the shoulder off). Where the enlarger
+    // re-times (the reference) the probe already ran at c and the two axes
+    // are one. The request's `clip_ev` and the reply's EVs stay on the
+    // reply's axis (`spk_scene_latitude`'s); `to_medium` maps between them.
+    const double to_medium = p.camera.exposure_compensation_ev -
+                             medium_probe_params(p).camera.exposure_compensation_ev;
+    std::vector<double> ramp_ev, ramp_y;
+    reply_ramp(session->scene_latitude.medium, ramp_ev, ramp_y);
+    const double clip_on_medium = clip_ev + to_medium;
+    HdrFamilyA a;
+    if (!hdr_family_a(ramp_ev, ramp_y, headroom, has_clip ? &clip_on_medium : nullptr, a, error)) {
+        g_error = error;
+        return SPK_ERR_USER;
+    }
+    const HdrTables t = hdr_derive_tables(a.curve);
+
+    auto array = [](const auto& v) {
+        Json j = Json::array();
+        for (const auto x : v) j.push(Json(double(x)));
+        return j;
+    };
+    Json out = Json::object();
+    out.set("version", Json(std::string(kHdrCurveVersion)));
+    out.set("headroom", Json(headroom));
+    Json domain = Json::array();
+    domain.push(Json(a.curve.domain_log2_y[0]));
+    domain.push(Json(a.curve.domain_log2_y[1]));
+    out.set("domain_log2_y", std::move(domain));
+    out.set("log2_gain", array(a.curve.log2_gain));
+    out.set("ks", array(t.ks));
+    out.set("rho", array(t.slope));
+    out.set("top", Json(t.top));
+    out.set("kappa", Json(kHdrKappa));
+    out.set("rho_max", Json(kHdrRhoMax));
+    out.set("detail_clamp", Json(kHdrDetailClamp));
+    out.set("knee_ev", Json(a.knee_ev - to_medium));   // on the reply's axis, as `clip_ev`
+    out.set("knee_log2_y", Json(a.knee_log2_y));
+    out.set("delta", Json(a.delta));
+    out.set("y_white", Json(a.y_white));
+    out.set("gamma0", Json(a.gamma0));
+    out.set("eased", Json(a.eased));
+    out.set("clip_ev", has_clip ? Json(clip_ev) : Json());
+    out.set("exposure_ev", Json(p.camera.exposure_compensation_ev));
+    out.set("medium_shift_ev", Json(to_medium));
+    out.set("scan", Json(p.io.scan_film));
+    if (include_ramp) {
+        Json r = Json::object();
+        std::vector<double> ev_reply(a.ev);
+        for (double& v : ev_reply) v -= to_medium;
+        r.set("ev", array(ev_reply));
+        r.set("log2_y", array(a.log2_y));
+        r.set("log2_y_hdr", array(a.log2_y_hdr));
+        out.set("ramp", std::move(r));
+    }
+    const std::string text = out.dump();
+    if (session->hdr_curves.size() >= 8) session->hdr_curves.clear();
+    session->hdr_curves.emplace(key, text);
+    *out_json = static_cast<char*>(std::malloc(text.size() + 1));
+    if (!*out_json) { g_error = "hdr curve: out of memory"; return SPK_ERR_RESOURCE; }
+    std::memcpy(*out_json, text.c_str(), text.size() + 1);
+    return SPK_OK;
+}
+
 spk_status spk_solve(spk_session* session, const char* target, char** out_json) {
     if (!session) { g_error = "session is null"; return SPK_ERR_INVALID_ARG; }
+    if(session->temporary_preview){g_error="solve requires canonical full promotion";return SPK_ERR_USER;}
     const std::string want = target && *target ? target : "both";
     if (want != "exposure" && want != "filter_pack" && want != "both") {
         g_error = "unknown solve target '" + want + "'";
@@ -3018,6 +3968,43 @@ spk_status spk_progress(spk_session* session, const char* progress_id, char** ou
     // render started. Reported and nothing else -- the mode that would act on
     // it (§4) does not exist yet.
     out.set("memory_pressure_critical", Json(p.memory_pressure_critical));
+    // `scan_hdr` (2026-11-06), additive: present only
+    // when the session's pipeline scans a slide's HDR rendition -- what it was
+    // built with, for diagnostics and for the host's map: the headroom the
+    // clear base is put at, the film's clear base today, the lift, the knees.
+    if (session->pipeline && session->pipeline->scan_hdr().active) {
+        const ScanHdrModel& m = session->pipeline->scan_hdr();
+        Json h = Json::object();
+        h.set("version", Json(std::string(ScanHdrModel::kVersion)));
+        h.set("headroom", Json(m.headroom));
+        h.set("stretch", Json(m.stretch));
+        h.set("output_scale", Json(m.output_scale));
+        h.set("y_white", Json(m.y_white));
+        h.set("y_target", Json(m.y_target));
+        h.set("y_reached", Json(m.y_reached));
+        h.set("tint", Json(m.tint));
+        Json knees = Json::array(), deltas = Json::array(), lifts = Json::array();
+        for (int c = 0; c < 3; ++c) {
+            lifts.push(Json(m.lift[c]));
+            knees.push(Json(m.knee[c] / 0.30102999566398120));
+            deltas.push(Json(m.delta[c] / 0.30102999566398120));
+        }
+        h.set("knee_stops", std::move(knees));
+        h.set("delta_stops", std::move(deltas));
+        h.set("lift_density", std::move(lifts));
+        out.set("scan_hdr", std::move(h));
+    }
+    // The last film run's grain realisation (`grain_seed`; 0x5EED with grain
+    // off), always present, additive.
+    out.set("film_seed", Json(double(session->pipeline ? session->pipeline->film_seed() : 0u)));
+    // Additive (2026-10-19): the render's time awake, and its GPU's figures
+    // (`Gpu::FrameStats`). Zero before a render finishes, and from a backend
+    // that does not measure.
+    out.set("awake_ms", Json(p.awake_ms));
+    out.set("gpu_ms", Json(p.gpu.gpu_ms));
+    out.set("gpu_command_buffers", Json(double(p.gpu.command_buffers)));
+    out.set("gpu_wait_ms_max", Json(p.gpu.wait_ms_max));
+    out.set("gpu_queue_ms_max", Json(p.gpu.queue_ms_max));
     // RFC-020 §4, step 4: the plan the executor built and the passes it ran.
     // Only present when the striped path ran, so nothing an existing consumer
     // reads changes. **Not an answer to §10.4** -- that is about whether
@@ -3120,6 +4107,9 @@ void spk_session_release(spk_session* session) {
 #ifndef __APPLE__
 size_t spk::view::trim_idle_memory(spk_engine* engine) {
     if (!engine || !engine->gpu) return 0;
-    return engine->gpu->trim_pool(0);
+    size_t freed=engine->gpu->trim_pool(0);
+    std::lock_guard<std::mutex> guard(engine->output_lock);
+    if(engine->output_gpu)freed+=engine->output_gpu->trim_pool(0);
+    return freed;
 }
 #endif

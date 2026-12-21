@@ -16,6 +16,8 @@ export function browserTransport(): Transport {
     nativeWidth: 1800,
     nativeHeight: 1200,
     renderDelayMs: Number(params.get('renderDelay') ?? 0),
+    ...(params.get('cameraReference') === 'missing' ? { cameraExposureReference: { available: false, source: 'none' as const,
+      source_key: 'mock-no-embedded-jpeg', reason: 'This RAW has no usable embedded camera JPEG. No decoded thumbnail is used as a substitute.' } } : {}),
   });
   let id = 1;
   let hello: Record<string, unknown> | null = null;

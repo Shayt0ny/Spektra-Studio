@@ -15,14 +15,16 @@ import type {
   RenderProofResult,
   Tier,
   WireParams,
+  CameraExposureReferenceResult,
 } from '@shared/protocol';
 import { browserTransport } from './browserShim';
 import { tauriTransport } from './tauriTransport';
 import { HostCallError, inTauri, type Transport } from './transport';
 import type { Adjustments } from '@shared/adjustments';
-import type { Geometry } from '@shared/geometry';
+import { GEOMETRY_DEFAULT, type Geometry } from '@shared/geometry';
 import type { HalfFramePair } from '@shared/pair';
 import type { CameraProfile } from '@shared/rawDevelopment';
+import { previewFormat } from './previewFormat';
 
 export { HostCallError };
 
@@ -37,6 +39,8 @@ export interface RgbaImage {
   processedGeometry?: Geometry;
   nativeSize?: { width: number; height: number };
   pairInfo?: PairInfo;
+  /** Interactive RAW input; never a canonical full-resolution cache entry. */
+  temporaryPreview?: boolean;
 }
 
 export interface RenderReply extends RgbaImage {
@@ -65,6 +69,7 @@ export function displayImage(info: ImageInfo, payload: Uint8Array): RgbaImage {
   return { width: info.width, height: info.height, data, format: info.format, colorSpace: info.color_space };
 }
 
+let importSerial=0;
 export class Host {
   readonly transport: Transport;
   constructor(t: Transport) {
@@ -114,7 +119,8 @@ export class Host {
     return displayImage(r.result.image, r.payload);
   }
   async open(path: string, params: WireParams, decode?: object | null): Promise<OpenResult> {
-    return (await this.call<OpenResult>('open', decode ? { path, params, decode } : { path, params }, 300_000)).result;
+    const progress_id=`import-${Date.now()}-${++importSerial}`;
+    return (await this.call<OpenResult>('open', {path,params,...(decode?{decode}:{}),progress_id}, 1_800_000)).result;
   }
   async openPair(path: string, params: WireParams, pair: HalfFramePair): Promise<OpenResult> {
     return (await this.call<OpenResult>('open_pair', { path, params, pair: structuredClone(pair) }, 600_000)).result;
@@ -123,23 +129,27 @@ export class Host {
     return (await this.call<OpenResult>('update_pair', { session, params, pair: structuredClone(pair) }, 600_000)).result;
   }
   /** Decode the session's file again with other decode settings; params are kept (R2). */
-  async redecode(session: string, decode: object): Promise<OpenResult> {
-    return (await this.call<OpenResult>('redecode', { session, decode }, 300_000)).result;
+  async redecode(session: string, decode: object, options?: { preview_long_edge: number }): Promise<OpenResult> {
+    return (await this.call<OpenResult>('redecode', { session, decode, ...options }, 300_000)).result;
   }
   async cameraProfile(session: string, file?: { name: string; data: number[] }): Promise<{ profile: CameraProfile | null; reason?: string }> {
     return (await this.call<{ profile: CameraProfile | null; reason?: string }>('camera_profile', { session, ...file }, 180_000)).result;
   }
-  async renderSource(session: string, opts: { long_edge: number; display: 'srgb' | 'display-p3'; generation: number }): Promise<RgbaImage> {
+  async cameraExposureReference(session: string): Promise<CameraExposureReferenceResult> {
+    return (await this.call<CameraExposureReferenceResult>('camera_exposure_reference', { session }, 180_000)).result;
+  }
+  async renderSource(session: string, opts: { long_edge: number; display: 'srgb' | 'display-p3'; generation: number; canonical?: boolean }): Promise<RgbaImage> {
     const snapshot = structuredClone(opts);
     const state = await this.state();
-    const format = state.phase === 'ready' && state.hello.source_formats?.includes('rgba16') ? 'rgba16' : 'rgba8';
+    const format = previewFormat(state.phase === 'ready' ? state.hello : null, 'source');
     const bpp = format === 'rgba16' ? 8 : 4;
-    const r = await this.call<{ image: ImageInfo; generation: number }>('render_source', { session, ...snapshot, format }, 180_000);
+    const r = await this.call<{ image: ImageInfo; generation: number; temporary_preview?: boolean }>('render_source', { session, ...snapshot, format }, 180_000);
     const i = r.result.image;
     if (r.result.generation !== snapshot.generation || !i || i.format !== format || i.width <= 0 || i.height <= 0 ||
         i.row_bytes !== i.width * bpp || r.payload.byteLength !== i.width * i.height * bpp)
       throw new HostCallError('render_source', 'internal', 'invalid or outdated decoded source response');
-    return displayImage(i, r.payload);
+    return { ...displayImage(i, r.payload), temporaryPreview: r.result.temporary_preview === true,
+      nativeSize: i.source_width && i.source_height ? { width: i.source_width, height: i.source_height } : undefined };
   }
   async pickNeutral(session: string, x: number, y: number, side?: 'left' | 'right'): Promise<{ temperature_k: number; tint: number }> {
     return (await this.call<{ temperature_k: number; tint: number }>('pick_neutral', { session, x, y, ...(side ? { side } : {}) }, 30_000)).result;
@@ -166,28 +176,37 @@ export class Host {
     return (await this.call<Record<string, unknown>>('scene_latitude', { session, request, ...snapshot })).result;
   }
   /** Existing engine layout, read-only. Used to meter picture gates without rebate. */
-  async overscanGeometry(session: string): Promise<{ valid: boolean; gates?: number[][] }> {
-    return (await this.call<{ valid: boolean; gates?: number[][] }>('overscan_geometry', { session })).result;
+  async overscanGeometry(session: string): Promise<{ valid: boolean; vertical?:boolean; gates?: number[][] }> {
+    return (await this.call<{ valid: boolean; vertical?:boolean; gates?: number[][] }>('overscan_geometry', { session })).result;
   }
 
   async renderView(session: string, tier: Tier, opts: {
     adjustments: Adjustments; geometry: Geometry; display: 'srgb' | 'display-p3'; generation: number; long_edge?: number;
+    progress_id?: string;
     source_geometry?: Geometry;
+    params?:Record<string,number|string|boolean>;
     no_film?: boolean;
+    film_strength?: number;
+    instant_paper?: boolean;
+    stochastic_seed?:number;
   }): Promise<RenderReply> {
     const snapshot = structuredClone(opts);
     const state = await this.state();
     if (snapshot.no_film && !(state.phase === 'ready' && state.hello.view_options?.includes('no_film')))
       throw new HostCallError('render_view', 'unsupported', 'This engine does not support no_film viewing.');
-    const format = state.phase === 'ready' && state.hello.view_formats?.includes('rgba16') ? 'rgba16' : 'rgba8';
+    if (snapshot.film_strength !== undefined && !(state.phase === 'ready' && state.hello.view_options?.includes('film_strength')))
+      throw new HostCallError('render_view', 'unsupported', 'This engine does not support overall film strength.');
+    const format = previewFormat(state.phase === 'ready' ? state.hello : null, 'view');
     const t0 = performance.now();
-    const r = await this.call<{ image: ImageInfo; tier: Tier; print_cached: boolean; generation: number; pair_info?: PairInfo }>(
+    const r = await this.call<{ image: ImageInfo; tier: Tier; print_cached: boolean; generation: number; pair_info?: PairInfo; temporary_preview?: boolean }>(
       'render_view', { session, tier, ...snapshot, format }, tier === 'full' ? 900_000 : 180_000,
     );
     if (r.result.generation !== snapshot.generation) throw new HostCallError('render_view', 'internal', 'view generation mismatch');
       const image = r.result.image;
-      return { ...displayImage(image, r.payload), processedGeometry: snapshot.geometry,
+      if (image?.format !== format) throw new HostCallError('render_view', 'internal', 'display response does not match the requested preview format');
+      return { ...displayImage(image, r.payload), processedGeometry: snapshot.instant_paper === true && !snapshot.no_film ? GEOMETRY_DEFAULT : snapshot.geometry,
         pairInfo: r.result.pair_info,
+        temporaryPreview: r.result.temporary_preview === true,
         nativeSize: image.source_width && image.source_height ? { width: image.source_width, height: image.source_height } : undefined,
       tier: r.result.tier, reprinted: r.result.print_cached, ms: performance.now() - t0 };
   }
@@ -207,7 +226,7 @@ export class Host {
   async exportImage(params: {
     session: string;
     path: string;
-    format: 'tiff16' | 'tiff8' | 'jpeg' | 'png';
+    format: 'tiff16' | 'tiff8' | 'jpeg' | 'png' | 'png16' | 'webp-lossless';
     quality?: number;
     color_space?: 'sRGB' | 'display-p3' | 'prophoto' | 'adobe-rgb' | 'rec2020';
     long_edge?: number;

@@ -1,0 +1,95 @@
+#version 450
+layout(local_size_x=256) in;
+layout(set=0,binding=0,std430) readonly buffer Source { float v[]; } src;
+layout(set=0,binding=1,std430) readonly buffer Params { float v[]; } p;
+layout(set=0,binding=2,std430) readonly buffer Meta { uint v[]; } n;
+layout(set=0,binding=3,std430) readonly buffer Ink { float v[]; } ink;
+layout(set=0,binding=4,std430) writeonly buffer Output { float v[]; } dst;
+float decode(float v);
+float encode(float v);
+vec3 photo(float x,float y){
+    x=clamp(x,0.,float(n.v[0]-1u));y=clamp(y,0.,float(n.v[1]-1u));
+    uint x0=uint(floor(x)),y0=uint(floor(y)),x1=min(x0+1u,n.v[0]-1u),y1=min(y0+1u,n.v[1]-1u);
+    vec3 a,b,c,d;
+    for(uint k=0u;k<3u;k++){a[k]=src.v[3u*(y0*n.v[0]+x0)+k];b[k]=src.v[3u*(y0*n.v[0]+x1)+k];c[k]=src.v[3u*(y1*n.v[0]+x0)+k];d[k]=src.v[3u*(y1*n.v[0]+x1)+k];}
+    return mix(mix(a,b,fract(x)),mix(c,d,fract(x)),fract(y));
+}
+vec3 areaLinear(vec2 pos,vec2 footprint){
+    vec2 low=clamp(pos+.5-footprint*.5,vec2(0),vec2(n.v[0],n.v[1]));
+    vec2 high=clamp(pos+.5+footprint*.5,vec2(0),vec2(n.v[0],n.v[1]));
+    uvec2 first=uvec2(floor(low)),last=min(uvec2(ceil(high)),uvec2(n.v[0],n.v[1]));
+    vec3 sum=vec3(0);float weight=0.;
+    for(uint y=first.y;y<last.y;++y){float wy=max(0.,min(high.y,float(y+1u))-max(low.y,float(y)));
+        for(uint x=first.x;x<last.x;++x){float w=wy*max(0.,min(high.x,float(x+1u))-max(low.x,float(x)));
+            for(uint k=0u;k<3u;k++)sum[k]+=decode(src.v[3u*(y*n.v[0]+x)+k])*w;
+            weight+=w;
+        }
+    }
+    return sum/max(weight,1e-10);
+}
+vec4 paint(vec2 xy){
+    vec2 uv=(xy-vec2(p.v[6],p.v[7]))/vec2(p.v[8],p.v[9]);if(any(lessThan(uv,vec2(0)))||any(greaterThan(uv,vec2(1))))return vec4(0);
+    vec2 at=clamp(uv*vec2(n.v[4],n.v[5])-.5,vec2(0),vec2(n.v[4]-1u,n.v[5]-1u));
+    uvec2 a=uvec2(floor(at)),b=min(a+uvec2(1),uvec2(n.v[4]-1u,n.v[5]-1u));vec4 aa,ab,ba,bb;
+    for(uint k=0u;k<4u;k++){aa[k]=ink.v[4u*(a.y*n.v[4]+a.x)+k];ab[k]=ink.v[4u*(a.y*n.v[4]+b.x)+k];ba[k]=ink.v[4u*(b.y*n.v[4]+a.x)+k];bb[k]=ink.v[4u*(b.y*n.v[4]+b.x)+k];}
+    return mix(mix(aa,ab,fract(at.x)),mix(ba,bb,fract(at.x)),fract(at.y));
+}
+float decode(float v){return v<.03125?v/16.:pow(max(v,0.),1.8);}
+float encode(float v){return v<.001953125?v*16.:pow(max(v,0.),1./1.8);}
+float hash(ivec2 xy){uint z=uint(xy.x)*374761393u+uint(xy.y)*668265263u;z=(z^(z>>13u))*1274126177u;return float(z^(z>>16u))/4294967295.;}
+float noise(vec2 xy){ivec2 a=ivec2(floor(xy));vec2 f=fract(xy);f=f*f*(3.-2.*f);return mix(mix(hash(a),hash(a+ivec2(1,0)),f.x),mix(hash(a+ivec2(0,1)),hash(a+ivec2(1,1)),f.x),f.y);}
+float windowDistance(vec2 relative,vec2 size,float radius){vec2 q=abs(relative-size*.5)-(size*.5-radius);return length(max(q,0.))+min(max(q.x,q.y),0.)-radius;}
+vec3 paperSurface(vec2 xy,float distance){
+    // Fixed millimetre relief, filtered by output pixel footprint. A clean
+    // bonded mini frame and a smoother 600 coating; no aged-paper bitmap.
+    bool polar=p.v[16]>.5;float pixelMM=max(p.v[0]/float(n.v[2]),p.v[1]/float(n.v[3]));
+    float frequency=polar?10.:6.;float band=1./(1.+pow(frequency*pixelMM*1.5,2.));
+    vec2 coord=xy*frequency;float relief=noise(coord+vec2(.16,.12))-noise(coord-vec2(.16,.12));
+    float broad=noise(xy*1.7)-.5;
+    float shade=(polar?.977:.968)+broad*(polar?.0025:.004)+relief*band*(polar?.006:.018);
+    // A small recess/seal around the receiving layer, with directional light
+    // on the bonded lip. It never grades pixels inside the image window.
+    float seam=1.-smoothstep(0.,polar?.27:.22,max(distance,0.));
+    vec2 delta=xy-vec2(p.v[2]+p.v[4]*.5,p.v[3]+p.v[5]*.5);
+    vec2 edge=abs(delta)-vec2(p.v[4],p.v[5])*.5;
+    float direction=edge.x>edge.y?-sign(delta.x):-sign(delta.y);
+    shade-=seam*(polar?.039:.031);shade+=direction*.008*(1.-smoothstep(.06,.55,max(distance,0.)));
+    // Cut edge / shallow bevel at the outside of the sheet.
+    float left=xy.x,right=p.v[0]-xy.x,top=xy.y,bottom=p.v[1]-xy.y;
+    float outer=min(min(left,right),min(top,bottom));
+    shade-=.055*(1.-smoothstep(0.,.11,outer));
+    shade+=.013*(1.-smoothstep(.02,.30,min(left,top)))-.012*(1.-smoothstep(.02,.26,min(right,bottom)));
+    // Very faint folded/bonded lower seal, rather than decorative staining.
+    float seal=abs(xy.y-(p.v[1]-(polar?2.4:1.8)));
+    shade-=.005*(1.-smoothstep(.03,.30,seal));
+    return vec3(clamp(shade,.84,.995));
+}
+void main(){
+    uint i=gl_GlobalInvocationID.y*(gl_NumWorkGroups.x*gl_WorkGroupSize.x)+gl_GlobalInvocationID.x;if(i>=n.v[2]*n.v[3])return;
+    bool border=p.v[17]>.5,prepare=p.v[18]>.5;
+    vec2 viewport=border?vec2(p.v[0],p.v[1]):vec2(p.v[4],p.v[5]);
+    vec2 xy;
+    if(border)xy=vec2((float(i%n.v[2])+.5)/float(n.v[2])*p.v[0],(float(i/n.v[2])+.5)/float(n.v[3])*p.v[1]);
+    else xy=(vec2(i%n.v[2],i/n.v[2])+.5)/vec2(n.v[2],n.v[3])*viewport+vec2(p.v[2],p.v[3]);
+    vec2 relative=xy-vec2(p.v[2],p.v[3]);float distance=windowDistance(relative,vec2(p.v[4],p.v[5]),p.v[16]>.5?.22:.16);bool inside=!border||distance<=0.;
+    vec3 color;
+    if(inside){
+        uint turns=uint(p.v[14]);vec2 size=turns%2u==1u?vec2(n.v[1],n.v[0]):vec2(n.v[0],n.v[1]);
+        float scale=max(p.v[4]/size.x,p.v[5]/size.y)*p.v[13];
+        vec2 pos=(relative-vec2(p.v[4],p.v[5])*.5)/scale+vec2(p.v[11],p.v[12])*size-.5;
+        if(p.v[15]>.5)pos.x=size.x-1.-pos.x;
+        if(turns==1u)pos=vec2(pos.y,float(n.v[1])-1.-pos.x);
+        else if(turns==2u)pos=vec2(float(n.v[0])-1.-pos.x,float(n.v[1])-1.-pos.y);
+        else if(turns==3u)pos=vec2(float(n.v[0])-1.-pos.y,pos.x);
+        if(prepare){
+            vec2 footprint=viewport/vec2(n.v[2],n.v[3])/scale;
+            if(turns%2u==1u)footprint=footprint.yx;
+            color=areaLinear(pos,footprint);
+        }else{
+            color=photo(pos.x,pos.y);
+            if(p.v[19]>.5)for(uint k=0u;k<3u;k++)color[k]=encode(color[k]);
+        }
+    }else color=paperSurface(xy,distance);
+    if(!prepare&&(!inside||p.v[10]>.5)){vec4 a=paint(xy);if(a.a>0)for(uint k=0u;k<3u;k++)color[k]=encode(decode(color[k])*(1.-a.a)+a[k]);}
+    for(uint k=0u;k<3u;k++)dst.v[3u*i+k]=color[k];
+}

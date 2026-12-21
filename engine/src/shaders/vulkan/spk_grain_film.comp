@@ -1,0 +1,62 @@
+#version 450
+// Independent experimental sampler; CPU counterpart: core/film_grain.hpp.
+layout(local_size_x=256) in;
+layout(std430,binding=0) readonly buffer In { float src[]; };
+layout(std430,binding=1) readonly buffer Bank { float bank[]; };
+layout(std430,binding=2) readonly buffer Config { float cfg[]; };
+layout(std430,binding=3) readonly buffer Meta { uint meta[]; };
+layout(std430,binding=4) writeonly buffer Out { float dst[]; };
+const int SIDE=256, STRIDE=257, LEVELS=17, PLANE=257*257;
+uint hash(uint v) {v^=v>>16;v*=0x7feb352du;v^=v>>15;v*=0x846ca68bu;return v^(v>>16);}
+float at(int base,int x,int y) {return bank[base+y*STRIDE+x];}
+float integral(int ch,int level,vec2 p) {
+    vec2 n=floor(p/float(SIDE));p-=n*float(SIDE);
+    ivec2 i=ivec2(p);vec2 f=p-vec2(i);
+    int b=(ch*LEVELS+level)*PLANE;
+    float v=mix(mix(at(b,i.x,i.y),at(b,i.x+1,i.y),f.x),
+                mix(at(b,i.x,i.y+1),at(b,i.x+1,i.y+1),f.x),f.y);
+    return v+n.x*mix(at(b,SIDE,i.y),at(b,SIDE,i.y+1),f.y)
+            +n.y*mix(at(b,i.x,SIDE),at(b,i.x+1,SIDE),f.x)+n.x*n.y*at(b,SIDE,SIDE);
+}
+float box(int ch,int level,vec2 p,float pitch) {
+    vec2 r=vec2(pitch*.5);
+    return (integral(ch,level,p+r)-integral(ch,level,p+vec2(-r.x,r.y))
+           -integral(ch,level,p+vec2(r.x,-r.y))+integral(ch,level,p-r))/(pitch*pitch);
+}
+float density(int ch,int level,vec2 p,float pitch,uint seed) {
+    float result=0;
+    for(uint lay=0u;lay<2u;++lay) {
+        vec2 world=p+float(lay)*64.;
+        ivec2 grid=ivec2(floor((world-16.)/128.));
+        vec2 t=clamp((world-vec2(grid)*128.-112.)/32.,0.,1.);t=t*t*(3.-2.*t);
+        float value=0,energy=0;
+        for(int dy=0;dy<2;++dy)for(int dx=0;dx<2;++dx) {
+            float w=(dx==1?t.x:1.-t.x)*(dy==1?t.y:1.-t.y);
+            if(w==0.)continue;
+            uint h=hash(uint(grid.x+dx)*0x9e3779b9u ^ uint(grid.y+dy)*0x85ebca6bu
+                       ^ seed ^ uint(cfg[161]>0.?0:ch)*0xc2b2ae35u ^ lay*0x27d4eb2du);
+            vec2 q=p;if((h&1u)!=0u)q=q.yx;
+            if((h&2u)!=0u)q.x=-q.x;if((h&4u)!=0u)q.y=-q.y;
+            q+=vec2(float((h>>3)&255u),float((h>>11)&255u));
+            value+=w*box(ch,level,q,pitch);energy+=w*w;
+        }
+        result+=value/sqrt(energy);
+    }
+    return -log(max(1.+result*.7071067811865475,1e-5))/log(10.);
+}
+void main() {
+    uint i=gl_GlobalInvocationID.y*(gl_NumWorkGroups.x*gl_WorkGroupSize.x)+gl_GlobalInvocationID.x;
+    if(i>=meta[0]*meta[1])return;
+    float pitch=cfg[0];vec2 p=(vec2(float(i%meta[0]),float(i/meta[0]))+.5)*pitch;
+    for(int ch=0;ch<3;++ch) {
+        float d=src[i*3u+uint(ch)];int b=1+ch*(2+LEVELS*3);
+        float a=clamp(d/cfg[b],0.,1.)*float(LEVELS-1);
+        int l=min(int(a),LEVELS-2);float t=a-float(l);
+        float x=density(ch,l,p,cfg[160],meta[2])-cfg[b+2+l*3];
+        float y=density(ch,l+1,p,cfg[160],meta[2])-cfg[b+5+l*3];
+        float s0=cfg[b+3+l*3],s1=cfg[b+6+l*3],rho=cfg[b+4+l*3];
+        float target=(1.-t)*s0*s0+t*s1*s1;
+        float actual=(1.-t)*(1.-t)*s0*s0+t*t*s1*s1+2.*t*(1.-t)*rho*s0*s1;
+        dst[i*3u+uint(ch)]=d+mix(x,y,t)*sqrt(actual>1e-14?target/actual:1.)*cfg[b+1];
+    }
+}

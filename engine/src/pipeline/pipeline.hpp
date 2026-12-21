@@ -24,21 +24,29 @@
 // per-run argument, so the parameter works. That is a knowing divergence and
 // the render-parity harness reports it as one.
 #pragma once
+#include <array>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <functional>
+#include "cpu_print_lut65.hpp"
 
 #include "blob.hpp"
 #include "blur.hpp"
 #include "cam16.hpp"
 #include "colour.hpp"
 #include "curves.hpp"
+#include "diffusion_psf.hpp"
 #include "digital_intermediate.hpp"
 #include "hanatos.hpp"
 #include "image.hpp"
+#include "negative_hue.hpp"
 #include "params.hpp"
 #include "printing.hpp"
+#include "scan_hdr.hpp"
 #include "strip.hpp"
 #include "setup_cache.hpp"
 #include "spectral.hpp"
@@ -99,7 +107,7 @@ struct Strip {
 //
 // With `detailed`, each node flushes before its timer stops, so the numbers
 // are real GPU time and the batching is given up for the run. Set
-// `SPEKTRAFILM_NODE_TIMINGS=1` to ask for it.
+// `SPEKTRALAB_NODE_TIMINGS=1` to ask for it.
 struct Progress {
     std::string progress_id;
     int total_nodes = 0;
@@ -108,6 +116,7 @@ struct Progress {
     bool cancelled = false;
     bool done = false;
     bool detailed = false;
+    std::function<void(double)> observer; // optional node-count notification; no timing/readback
     std::unordered_map<std::string, double> node_ms;
     // The EV the auto-exposure node applied to this render's negative;
     // empty with the meter off. `spk_progress` reports it (RFC-015 P.1), so a
@@ -208,6 +217,12 @@ struct Progress {
     // made smaller, which is what §4's striped mode is for -- so it is read,
     // reported by `spk_progress`, and no more.
     bool memory_pressure_critical = false;
+    // The render's time with the Mac awake (`elapsed_ms` counts sleep too),
+    // and what the GPU did for it (`Gpu::FrameStats`). Together they tell a
+    // render the system held up from one that was slow: a batch log had a
+    // 7 s render take 1,010 s and could say nothing more (2026-10-19).
+    double awake_ms = 0;
+    gpu::Gpu::FrameStats gpu;
 };
 
 // RFC-015 §2.3: what each of the four exposure intents would choose, all from
@@ -246,6 +261,41 @@ void transposed(const Mat3& m, double out[9]);
 // so two copies of this mapping would be two chances for a picture to be
 // decoded with one curve and encoded with another.
 uint32_t cctf_mode_for(const std::string& colour_space);
+
+// RFC-052 §6: the scene layers a session holds (`spk_set_scene_layers`), as the
+// node reads them. Immutable once made -- the session swaps in a new set, it
+// never edits one -- so the pipeline can hold the same set by a counted pointer
+// across a rebuild without a copy of eight planes.
+struct SceneLayerSet {
+    static constexpr uint32_t kMaxLayers = 8;
+    struct Layer {
+        gpu::BufferRef plane;     // the host's id<MTLBuffer>, borrowed and retained: 16-bit unorm, row-major, top row first
+        uint32_t width = 0, height = 0;
+        double log_gain[3] = {0, 0, 0};   // gᵢ, natural log of a gain on the cone responses, at full coverage
+        double coverage = 0.0;            // onᵢ · opacityᵢ
+    };
+    std::vector<Layer> layers;
+    double frame_to_source[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};   // row-major, column vectors (x, y, 1)
+    std::string stamp;
+    // Any layer with a colour delta: a gain that is not the same on the three
+    // cones, at a coverage above 0. Without one the node is a scalar gain, the
+    // same operation as Film Exposure (§6.1), and no matrix runs.
+    bool colour = false;
+    size_t plane_bytes = 0;
+};
+
+// RFC-052 §6.1's `C = M_CAT16 · M_(working RGB → XYZ)`, for the working space
+// `colour_space` (the frame's, `io.input_color_space`, at the node). One
+// definition: the node uploads it and `spk_set_scene_layers` replies with it,
+// so a host computing a colour gain in cone space asks the engine for the cone
+// space rather than keeping its own copy of it (trap 28).
+bool scene_layer_cone_matrix(const Colour& colour, const std::string& colour_space, Mat3& out,
+                             std::string& error);
+
+// RFC-052 §6.4's refusal, in one place for the session and the node: "" when a
+// render whose wire says `scene_layers = wire` may run on `held` (a wire of ""
+// runs on anything: the node is not dispatched), else the message naming both.
+std::string scene_layers_mismatch(const std::string& wire, const SceneLayerSet* held);
 
 // RFC-032 §27: every random and geometric choice of one overscan render,
 // drawn once per run from the seeds (`overscan.cpp`). Film millimetres: `s`
@@ -297,6 +347,60 @@ struct OverscanLayout {
     double base_rgb[3] = {1, 1, 1};       // the base's transmittance colour, linear output RGB
     double wall_glow = 0;                 // black holes: the wall's rim brightness
     double wall_scatter = 0.02;           // light scattered in the base widens the wall, mm
+    // API-SPEC §21.3 (2026-11-09): `perforated` keeps meaning "a 135 layout"
+    // (its fog, its edge print, its gate radii); `holes` is whether the film
+    // has perforations at all -- a 135 layout, or 120 cut from 65 mm cine
+    // film (`ks65`). The kernels read `holes`.
+    bool holes = false;
+    double perf_dt = 0;                   // both rows shifted across the film (ks65: the slitter's offset), mm
+    // API-SPEC §24: a cine gauge (Super 8, 16 mm, 35 mm 4-perf, 65 mm 5- and
+    // 15-perf): its holes' shape (0 KS, 1 Bell & Howell), rows (0 both, 1 the
+    // t-low edge, 2 the t-high edge), radius clamp and tolerance scale; the
+    // frames before and after it, the same picture this far along (0 on a
+    // single-frame gauge). Nothing is printed on it.
+    bool cine = false;
+    int perf_shape = 0, perf_rows = 0;
+    double perf_rmin = 0, perf_rmax = 0, perf_jit = 0;
+    double nb_prev = 0, nb_next = 0;
+    // API-SPEC §21.4: the lens's cos^n falloff over the picture; 0 = none.
+    double falloff = 0, falloff_f = 50, falloff_n = 4;
+    // API-SPEC §21.1: the camera's light leak as this frame shows it. kind 0 =
+    // none (off, or this frame does not show it); 1 band, 2 wash, 3 spot. The
+    // edge burn (API-SPEC §21.9) is `e_amp`, beside the kind (2026-11-16).
+    struct BigLeak {
+        int kind = 0;
+        double amp = 0;                   // raw exposure at the peak, before the across-film profile
+        double sc = 0, st = 0;            // band centre / wash's leaking end / spot centre (s), spot centre (t)
+        int edge = 0;                     // the bright long edge: 0 at t = 0, 1 at t = film_w
+        double sig_a = 1, sig_b = 1;      // band: the soft side's and the sharp side's sigma, mm
+        double dir = 1;                   // band: the soft side's direction along s; wash: into the frame
+        double tilt = 0;                  // tan of the band's tilt off square
+        double front = 0;                 // the share of front light (the core's)
+        double lambda = 30;               // the decay across the film from the bright edge, mm
+        double len = 10;                  // wash: decay length; spot: radius, mm
+        double core = 1;                  // band: the front light's sigma, mm
+        // The edge burn (API-SPEC §21.9): beside the kind since 2026-11-16 (it was
+        // kind 4 the day before), so any kind and it may both be on. `e_amp` > 0 is
+        // it on: its own peak (`leak_edge`, as `amp` is `leak_amount`'s, the same
+        // jitter) and its own front share. Each long edge's own light below,
+        // [0] the edge at t = 0, [1] at t = film_w.
+        double e_amp = 0;                 // raw exposure at its peak, x e_str; 0 = none
+        double e_front = 0;               // its share of front light
+        double e_str[2] = {0, 0};         // its strength, x amp, at the very edge
+        double e_len[2] = {1, 1};         // its e-length inward, mm
+        double e_und[2] = {0, 0};         // how far the undulation moves the e-length (a fraction)
+        double e_k[2] = {0, 0};           // the undulation's two slow wave numbers along the film, rad/mm
+        double e_ph[4] = {0, 0, 0, 0};    // their phases: edge 0's two, then edge 1's
+        double e_jit = 0;                 // the strength's swing along the film, stops
+        double e_core = 0.3;              // the front light's e-length, x e_len
+        double e_p0 = 0, e_p1 = 0;        // perforated: the hole row's near and far side from each edge, mm
+        double e_pa = 0;                  // perforated: the light let in at the holes, x e_str (0 = none)
+        double e_shift = 0;               // the frame's place along the roll's pattern, mm
+    } leak;
+    double leak_rear_rgb[3] = {1, 0, 0}, leak_front_rgb[3] = {1, 1, 1};
+    // API-SPEC §21.4: Fujifilm's edge stripes (X-Tra 400, Pro 400H; every 135-gauge format).
+    bool stripes = false;
+    double stripe_g_rgb[3] = {0, 1, 0}, stripe_r_rgb[3] = {1, 0, 0};
 };
 
 class Pipeline {
@@ -320,7 +424,12 @@ public:
     // `set_source_long_edge`.
     void overscan_frame(uint32_t& frame_w, uint32_t& frame_h) const;
     std::string overscan_geometry_json() const;
+    // API-SPEC §24: the engine's film-edge format table, as `spk_overscan_formats` returns it.
+    static std::string overscan_formats_json();
     bool set_overscan_frame(uint32_t frame_w, uint32_t frame_h, std::string& error);
+    // Desktop look amount in encoded ProPhoto, before Layer 2. Reuses the
+    // physical gate mapping; outside the gate the printed rebate is retained.
+    bool blend_view_source(const Image& source, const Image& print, double amount, Image& out, std::string& error);
     // The film's pixel pitch, from the frame this pipeline is about to render.
     //
     // It must be set before *any* run, not just before `run_film`, and that is
@@ -339,13 +448,29 @@ public:
     void set_source_long_edge(uint32_t long_edge, uint32_t frame_long_edge);
     // Film Edge/date frame a physically cropped source, like Mac cutSource.
     void set_source_shape(uint32_t w, uint32_t h, uint32_t full_w, uint32_t full_h);
+    void set_stochastic_seed(std::optional<uint32_t> seed){stochastic_seed_=seed;}
     bool full_output_size(uint32_t w, uint32_t h, uint32_t& out_w, uint32_t& out_h,
                           std::string& error);
 
     // `Tap.RGB_IN` -> `Tap.CMY_FILM`. `out` is the developed negative.
     bool run_film(const Image& in, Image& out, Progress* progress, std::string& error);
+    // Fixed cut immediately before grain; restored storage is moved into the
+    // chain, so the caller cannot accidentally retain it through downstream work.
+    bool run_film_checkpoint(const Image& in, Image& out, Image* restored,
+                             std::optional<double> cached_ev,
+                             const std::function<void(const Image&, double)>& observe,
+                             Progress* progress, std::string& error);
+
     // `Tap.CMY_FILM` -> `Tap.RGB_OUT`.
     bool run_print(const Image& cmy, Image& out, Progress* progress, std::string& error);
+    // **The output encode can ride in the caller's last pass.** A render that goes straight to the
+    // 16-bit canvas buffer wrote the encoded float frame only to read it once and quantise it
+    // (4.8 ms at 45 MP). With this set, `run_print` (not the striped one's bands) returns the
+    // frame linear and marks the encode pending; the caller takes it with `take_pending_encode`
+    // and runs `spk_cctf_to_rgba16`, which is the encode and the quantisation in one kernel, the
+    // same bits. A caller that wants the float frame leaves this off, which is the default.
+    void set_defer_encode(bool on) { defer_encode_ = on; }
+    bool take_pending_encode(gpu::BufferRef& matrix, uint32_t& mode);
 
     // The reference's per-input meter: what `preprocess.auto_exposure` does
     // when no session EV was set (a standalone pipeline, `warm_up`), on a
@@ -370,15 +495,34 @@ public:
     // node's norm relative to the metered mid-grey -- for every pixel of `in`
     // (the frame at the meter's resolution) after the node's upstream nodes
     // and the auto-exposure gain `ev`. Leaves the pipeline's pitch as it was,
-    // as `measure_meter_evs` does.
+    // as `measure_meter_evs` does. `channels`, when given, also gets each of
+    // R, G and B by itself in stops about the same mid-grey (RFC-035 §5.2),
+    // over the same pixels, each leaving out its own non-positive values.
+    //
+    // RFC-051: `curved`, when given, also gets the same pixels after the scene
+    // transform the render applies before the film (`node_scene_latitude`,
+    // then `node_scene_curve`, each where it is wanted), on the same axis.
+    // `present` is false, and the rows empty, when neither is wanted.
+    struct SceneSample {
+        bool present = false;
+        std::vector<double> E;
+        std::array<std::vector<double>, 3> channels;
+    };
     bool scene_latitude_sample(const Image& in, double ev, std::vector<double>& E,
-                               std::string& error, const double* region = nullptr);
+                               std::string& error, const double* region = nullptr,
+                               std::array<std::vector<double>, 3>* channels = nullptr,
+                               SceneSample* curved = nullptr);
 
     // The EV the auto-exposure node applies instead of metering its own
     // input. The session sets it before every film render, so every tier is
     // exposed alike; empty (a standalone pipeline, `warm_up`) meters the
     // input as the reference does.
     void set_auto_exposure_ev(std::optional<double> ev) { injected_ev_ = ev; }
+    // RFC-052 §6: the session's scene layers, handed before every film render
+    // as the EV above is (a rebuild makes a pipeline that has never seen
+    // them). Null, or a set whose stamp is not the wire's, refuses a render
+    // whose `camera.scene_layers` is not "".
+    void set_scene_layers(std::shared_ptr<const SceneLayerSet> set) { scene_layers_ = std::move(set); }
     // What the node applied in the last `run_film`; empty with the meter off.
     std::optional<double> last_auto_exposure_ev() const { return last_ae_ev_; }
 
@@ -569,7 +713,42 @@ public:
 
     int node_count() const { return node_count_; }
 
+    /// The film seed of the last film run (a cached negative's realisation),
+    /// for `spk_progress`'s `film_seed`.
+    uint32_t film_seed() const { return film_seed_; }
+    /// `scan_hdr` (2026-11-06): the slide's HDR scan
+    /// this pipeline was built with -- inactive for today's scan, which is
+    /// every other build.
+    const ScanHdrModel& scan_hdr() const { return scan_hdr_; }
+
+    // --- API-SPEC §21.5-§21.6: the lens (`lens.cpp`) ------------------------------------
+    //
+    // The diffusion filter and the lens aberrations, as a pass on the source
+    // before the chain (the owner, 2026-11-10): `lens_source` lenses a tier's
+    // source image -- in linear light, the axis at its centre, the pitch the
+    // format's at its long edge -- into `out` (file-backed when asked: the
+    // full tier's copy, as the session's source is). `out` is `src` itself
+    // while the lens is off or does nothing at this pitch. `exact`: the filter
+    // by the exact (slow) path, the tests' reference.
+    bool film_lens_wanted() const;
+    /// Sets this pipeline's params to `params`: call it on a pipeline of its own.
+    /// `reuse`: the previous setting's copy of this source, written over when
+    /// it is the frame's size (a slider's drag: no new pages).
+    bool lens_source(const Params& params, const Image& src, bool file_backed, Image& out, std::string& error,
+                     bool exact = false, const Image* reuse = nullptr);
+    /// The test seam (`spk_lens_probe`, not in a hardened build): `lens_source`
+    /// on a linear image at `pixel_um` per px, its chunks `chunk_rows` tall (0:
+    /// its own); `fit_info` (4 doubles, may be null) gets the pyramid's levels
+    /// and its LSF fit's rms per channel.
+    bool lens_probe(const Params& params, double pixel_um, const Image& in, bool exact, uint32_t chunk_rows,
+                    Image& out, double* fit_info, std::string& error, const Image* reuse = nullptr);
+
 private:
+    bool try_cpu_print_lut65(const Image& cmy,Image& xyz,bool& used,std::string& error);
+#ifdef SPK_EXPERIMENTAL_CPU_PRINT_LUT65
+    CpuPrintLut65 cpu_print_lut65_;
+    std::string cpu_print_lut65_key_;
+#endif
     struct Timer;
 
     // The meter's sample: the frame strided down, read back, and turned into
@@ -634,6 +813,8 @@ private:
     /// The sigma `node_lens_blur` blurs with -- one number, three channels --
     /// and the ones the print side's two sharpening nodes use.
     double lens_blur_sigma() const;
+    double enlarger_blur_sigma() const;
+    Blur::Demand print_spectral_demand() const;
     double scanner_blur_sigma() const;
     double unsharp_sigma() const;
     /// `source_long_edge_ / frame_long_edge_`: the full tier's long edge over
@@ -648,6 +829,7 @@ private:
     bool node_auto_exposure(const Image& in, Image& out, std::string& error);
     bool node_upsample(const Image& in, Image& out, std::string& error);
     bool node_exposure(const Image& in, Image& out, std::string& error);
+    bool node_upsample_expose(const Image& in, Image& out, std::string& error);   // the two, one kernel
     bool node_boost(const Image& in, Image& out, std::string& error);
     bool node_headroom(const Image& in, Image& out, std::string& error);
     // RFC-032 §27 / RFC-031 (`overscan.cpp`): the film canvas, its imprints,
@@ -661,21 +843,94 @@ private:
     bool node_overscan_film_present(const Image& in, Image& out, std::string& error);
     bool node_overscan_light(const Image& in, Image& out, std::string& error);
     bool node_lens_blur(const Image& in, Image& out, std::string& error);
+    // --- API-SPEC §21.5-§21.6: the lens pass (lens.cpp) --------------------------------
+    /// Where the lens's axis is in the image a pass is handed (a chunk of the
+    /// frame's rows, or all of it), pixel centres on the integers, and the pitch.
+    struct LensGeom {
+        double pcx = 0.0, pcy = 0.0;   ///< the source frame's centre
+        double hd = 1.0;               ///< the source frame's half-diagonal, px
+        double um_per_px = 0.0;        ///< micrometres on the film per px
+        uint32_t row0 = 0;             ///< the frame row of the image's row 0
+        uint32_t plane_h = 0;          ///< the frame's rows
+    };
+    /// The aberrations' field sizes in px at h = 1.
+    struct LensFieldPx {
+        double sfc = 0.0, sast = 0.0, coma = 0.0;
+        double var_t1 = 0.0, var_r1 = 0.0;
+        bool tangential = false, radial = false;
+        int lmax = 0;
+    };
+    struct LensPyramid {
+        Image lv[5];
+        int I0[5] = {}, LH[5] = {}, LW[5] = {};
+        int levels = 0;
+    };
+    /// A chunk of the frame's rows that `lens_aberrate_frame` hands a pass:
+    /// the frame's size and the chunk's first row. The desktop has no
+    /// RFC-035 band context, so the lens keeps its own (inactive = the image
+    /// is the whole frame).
+    struct LensChunk {
+        bool active = false;
+        uint32_t frame_w = 0, frame_h = 0, row0 = 0;
+    };
+    LensGeom lens_geom(const Image& in) const;
+    double lens_pitch_um(uint32_t w, uint32_t h) const;
+    bool diffusion_components(double um_per_px, double& p_s, std::vector<Blur::Component>& comps,
+                              std::string& error) const;
+    bool lens_glow(double um_per_px, double& w, double& sigma) const;
+    bool lens_mixture_now(double um_per_px, double a[3], std::vector<Blur::Component>& comps,
+                          std::string& error) const;
+    bool lens_pyramid_fit(double um_per_px, uint32_t w, uint32_t h, double a_id[3],
+                          diffusion::PyramidFit& fit, std::string& error) const;
+    bool lens_scatter_source(const Image& E, float bp[5], std::string& error);
+    bool lens_filter_fast(const Image& E, Image& out, std::string& error);
+    bool lens_filter_exact(const Image& raw, Image& out, std::string& error);
+    bool lens_glow_fast(const Image& X, Image& out, std::string& error);
+    LensFieldPx lens_field_px(double um_per_px) const;
+    bool lens_aberrations_wanted(double um_per_px) const;
+    double lens_aberration_reach(double um_per_px, double hd) const;
+    bool lens_pyramid(const Image& base, const LensGeom& G, int lmax, LensPyramid& P, std::string& error);
+    bool lens_line(const LensPyramid& P, const LensGeom& G, const LensFieldPx& F, uint32_t mode, Image& out,
+                   std::string& error);
+    bool lens_aberrate(Image in, Image& out, std::string& error);
+    bool lens_aberrate_frame(const Image& src, Image& out, std::string& error);
+    uint32_t lens_chunk_rows() const;
+    bool node_optical_diffusion(const Image& in, Image& out, std::string& error);
     bool node_halation(Image raw, Image& out, std::string& error);
     bool node_expose_log(const Image& in, Image& out, std::string& error);
     bool node_film_curves(const Image& in, Image& out, std::string& error);
+    bool node_log_and_curves(const Image& in, Image& log, Image& cmy, std::string& error);   // the two, one kernel
     bool node_dir_couplers(Image cmy, Image log_raw, Image& out, std::string& error);
     bool node_grain(const Image& in, Image& out, std::string& error);
     /// The grain model itself; `node_grain` is this plus RFC-025's strength.
     bool grain_realise(const Image& in, Image& out, std::string& error);
     bool node_enlarger_spectral(const Image& in, Image& out, std::string& error);
     bool node_print_exposure(const Image& in, Image& out, std::string& error);
+    bool node_enlarger_blur(const Image& in, Image& out, std::string& error);
     bool node_print_curves(const Image& in, Image& out, std::string& error);
 
     // RFC-023's Scene Latitude Mapping (`scene_latitude.cpp`): pointwise,
     // before `node_upsample`, and not dispatched at all while it is off.
     bool scene_latitude_wanted() const;
     bool node_scene_latitude(const Image& in, Image& out, std::string& error);
+    // The Decode curve (`scene_latitude.cpp`, API-SPEC §17): pointwise, after
+    // Scene Latitude and before `node_upsample`, on the same stop axis; not
+    // dispatched while `camera.scene_curve` is "".
+    bool scene_curve_wanted() const;
+    bool node_scene_curve(const Image& in, Image& out, std::string& error);
+    // RFC-052 §6's 场景 layers (`scene_layers.cpp`, API-SPEC §23): pointwise,
+    // after Scene Latitude and before the Decode curve; not dispatched while
+    // `camera.scene_layers` is "".
+    bool scene_layers_wanted() const;
+    bool node_scene_layers(const Image& in, Image& out, std::string& error);
+    bool node_scene_watermarks(const Image& in, Image& out, std::string& error);
+    // The geometry node's constants for `g` on an `in_h` x `in_w` frame, as
+    // `spk_geometry_resample_df` reads them: `consts` the eight (hi, lo)
+    // pairs, `meta` {SH, SW, OH, OW, turns, flips}. One function, read by
+    // `node_geometry` and by `node_scene_layers`, so the mask is mapped through
+    // the cut by the arithmetic that cut the picture.
+    static void geometry_constants(const GeometryParams& g, uint32_t in_h, uint32_t in_w, float consts[16],
+                                   uint32_t meta[6]);
 
     // RFC-024's virtual contrast mask (`contrast_mask.cpp`). `prepare` runs
     // once per print run on the whole negative, after `print_prefix`; the
@@ -689,11 +944,19 @@ private:
     bool node_scan_spectral(const Image& in, Image& out, std::string& error);
     // RFC-028: the Digital Intermediate, in place of the whole paper and scan.
     bool node_digital_intermediate(const Image& in, Image& out, std::string& error);
+    bool node_divere_inversion(const Image& in, Image& out, std::string& error);
+    bool dump_stage(const char* name, const Image& image, std::string& error);
     bool node_bw_correction(const Image& in, Image& out, std::string& error);
     bool node_glare(const Image& in, Image& out, std::string& error);
+    bool node_xyz_gamut(const Image& in, Image& out, std::string& error);
+    bool node_minilab(const Image& in, Image& out, std::string& error);
+    // The print's hue, from the negative (core/negative_hue.hpp): every pair no table covers.
+    bool node_negative_hue(const Image& negative, const Image& in, Image& out, std::string& error);
     bool node_xyz_to_rgb(const Image& in, Image& out, std::string& error);
     bool node_edr(const Image& in, Image& out, std::string& error);
+    double edr_edge_sigma() const;   // API-SPEC §25: the picture edge's blur, px (EDR's weight)
     bool node_gamut_compress(const Image& in, Image& out, std::string& error);
+    bool node_scan_hdr_scale(const Image& in, Image& out, std::string& error);
     bool node_scanner_blur(const Image& in, Image& out, std::string& error);
     bool node_unsharp(const Image& in, Image& out, std::string& error);
     bool node_cctf(const Image& in, Image& out, std::string& error);
@@ -722,6 +985,27 @@ private:
     // they are re-derived at the top of every `run_print`.
     bool refresh_print_constants(std::string& error);
 
+    // A spectral integral's tables with the dead wavelengths taken out (`spectral_rows`).
+    struct SpectralRows { gpu::BufferRef chd, base, ixs; uint32_t n = 0; };
+    bool spectral_rows(const Vec& chd, const Vec& base, const Vec& ixs, SpectralRows& out, std::string& error);
+    SpectralRows print_rows_, scan_rows_, di_rows_;
+    gpu::BufferRef minilab_table_, minilab_paper_, minilab_optical_;
+    uint32_t minilab_side_ = 0, minilab_rows_ = 0;
+    float minilab_ep_[6]{};
+    float minilab_lo_[3]{}, minilab_inv_[3]{};
+    bool minilab_active_ = false;
+    // The enlarger's live controls on a minilab pair: the epilogue of `spk_minilab` (pipeline.cpp).
+    bool minilab_enlarger(float ep[6], std::string& error);
+    bool refresh_minilab(std::string& error);
+    // core/negative_hue.hpp. Built with the pipeline; the filters' offsets are per print run.
+    NegativeHue negative_hue_;
+    bool negative_hue_active_ = false;
+    gpu::BufferRef negative_hue_layers_, negative_hue_gamut_, negative_hue_map_;
+    bool negative_hue_offsets(double out[3], std::string& error);
+    bool negative_hue_params(float p[60], std::string& error);
+    // The optical print as one pass, where nothing needs the planes between its nodes.
+    bool print_fused_wanted() const;
+    bool node_print_fused(const Image& in, Image& out, std::string& error);
     gpu::Gpu* gpu_;
     const Colour* colour_;
     const Blob* blob_;
@@ -732,9 +1016,14 @@ private:
     int node_count_ = 0;
     double pixel_size_um_ = 0.0;
     uint32_t source_long_edge_ = 0;
+    double overscan_crop_aspect_ = 1;
     Progress* progress_ = nullptr;
     std::optional<double> injected_ev_;
     std::optional<double> last_ae_ev_;
+    std::shared_ptr<const SceneLayerSet> scene_layers_;
+    // The frame `node_geometry` was last handed (the tier's source, before the
+    // cut): the scene layers' node maps its pixels back through the cut into it.
+    uint32_t geometry_in_h_ = 0, geometry_in_w_ = 0;
 
     // The run's seeds, drawn **once per run** rather than inside the nodes
     // (RFC-020 §4.3, trap 4). Under strips a per-node draw is a different
@@ -747,9 +1036,20 @@ private:
     // -- which the hash gate checks rather than assumes.
     uint32_t film_seed_ = 0;
     uint32_t print_seed_ = 0;
+    std::optional<uint32_t> stochastic_seed_;
+    // `grain_seed` (`settings.film_seed`): the film seed a run draws -- the
+    // wire's when it names one, else a fresh one. Both film-side draw sites
+    // (`film_prefix` and the pre-grain checkpoint's restore) go through it, so
+    // a restored develop and a fresh one carry the same grain under one seed.
+    uint32_t draw_film_seed();
+
+    // `scan_hdr` (core/scan_hdr.hpp): built with the film's curves, read by
+    // the scan and by `spk_progress`.
+    ScanHdrModel scan_hdr_;
 
     // RFC-032 §27: kept across a reprint of the cached negative, which the
     // print side's no-film mask must match pixel for pixel.
+    Image factory_exposure_; // only alive from mark rasterization through film_blurs
     OverscanLayout overscan_;
     double frame_w_mm_ = 0.0, frame_h_mm_ = 0.0;
 
@@ -770,6 +1070,8 @@ private:
         size_t print_curve_k = 0;
 
         gpu::BufferRef scan_chd, scan_base, scan_ixs;
+        gpu::BufferRef scan_hdr_table;   // {dk, s} x 3, only with `scan_hdr_` active
+        gpu::BufferRef scan_hdr_scale;   // diag(output_scale), the HDR rendition's
         gpu::BufferRef glare_illuminant;
 
         gpu::BufferRef tc_b_matrix;
@@ -789,6 +1091,7 @@ private:
 
     // RFC-028: on when the DI replaces the paper (negative film, no scan_film).
     bool di_active_ = false;
+    bool divere_active_ = false;
     DiConstants di_;
 
     // --- derived on the host, refreshed per run --------------------------
@@ -804,6 +1107,9 @@ private:
     Cam16Setup cam16_;
     Mat3 rgb_to_xyz_ae_;          // the auto-exposure meter's luminance row
     uint32_t output_cctf_mode_ = 4;
+    // The output encode, left to the caller's quantising pass (`set_defer_encode`).
+    bool defer_encode_ = false;
+    bool encode_pending_ = false;
     uint32_t input_cctf_mode_ = 4;
 
     // print side, per run
@@ -824,6 +1130,12 @@ private:
     // node that needs a frame coordinate reads it rather than every stage
     // growing a `Strip` argument.
     uint32_t band_row0_ = 0;
+    // API-SPEC §21.5-§21.6: the pitch the lens pass is running at (lens.cpp).
+    double lens_um_per_px_ = 0.0;
+    // The rows its chunks take (0: its own 512); set only by `lens_probe`.
+    uint32_t lens_chunk_rows_ = 0;
+    // The chunk the lens's aberrations are running on (`lens_aberrate_frame`).
+    LensChunk lens_chunk_;
     // The height of that plane, with it; 0 on the un-striped path. A pair's
     // Scene Placement reads it: where its second frame starts is a fraction of
     // the frame, not of the strip.

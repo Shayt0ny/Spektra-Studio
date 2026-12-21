@@ -27,7 +27,13 @@ node scripts/package.mjs windows --host-dir <dir with spektralab-host.exe + engi
 # with no host argument it reads ../build/host-win-x64 (engine/build-windows-cross.sh output)
 ```
 
-The output is `desktop/release/windows/SpektraLab_<version>_x64-setup.exe`.
+The output is `desktop/release/windows/windows-<run-id>/SpektraLab_<version>_x64-setup.exe`.
+Each invocation assembles its host, resources, CLI and extra Tauri config under
+`desktop/.cache/packaging/windows-<run-id>/`. These inputs are retained for
+diagnosis. Existing assembly and release directories are never cleared or
+overwritten, including when rebuilding the same version or when a build fails.
+The script prints the exact assembly and installer paths. Linux uses the same
+scheme under `release/linux/linux-<run-id>/`.
 The script refuses to run without `spektralab-host.exe` and its `engine/`
 resources. It also refuses if any tool is missing (`makensis`,
 `x86_64-w64-mingw32-gcc`, `x86_64-w64-mingw32-windres`, or the rustup target)
@@ -77,7 +83,7 @@ larger).
 ## Checking the result without Windows
 
 ```bash
-I=release/windows/SpektraLab_*_x64-setup.exe
+I=release/windows/windows-*/SpektraLab_*_x64-setup.exe
 file $I                                  # PE32 ... Nullsoft Installer self-extracting archive
 7zz l $I                                 # Type = Nsis; spektralab.exe, spektralab-host.exe,
                                          # WebView2Loader.dll, host/engine/**, agents/node.exe

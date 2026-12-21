@@ -43,6 +43,9 @@ export function modeOf(d: DecodeSettings): WhiteBalanceMode {
 
 /** What the rows show: for As Shot, the camera's pair once a decode reported it. */
 export function shownDecode(d: DecodeSettings, asShot: AsShot | null): DecodeSettings {
+  if(asShot&&(d.temperatureAsShot!==undefined||d.tintAsShot!==undefined))return {...d,
+    temperature:(d.temperatureAsShot??modeOf(d)==='As Shot')?asShot.temperature:d.temperature,
+    tint:(d.tintAsShot??modeOf(d)==='As Shot')?asShot.tint:d.tint};
   if (modeOf(d) === 'As Shot' && asShot) return { ...d, temperature: asShot.temperature, tint: asShot.tint };
   return d;
 }
@@ -55,7 +58,7 @@ export interface Boxes {
 export function boxesOf(d: DecodeSettings, asShot: AsShot | null): Boxes {
   if (!asShot) return { temp: false, tint: false };
   const following = modeOf(d) === 'As Shot';
-  return { temp: following || d.temperature === asShot.temperature, tint: following || d.tint === asShot.tint };
+  return { temp: d.temperatureAsShot??(following || d.temperature === asShot.temperature), tint: d.tintAsShot??(following || d.tint === asShot.tint) };
 }
 
 /** One box ticked or unticked (`undefined` leaves a box alone). */
@@ -68,21 +71,22 @@ export function applyBoxes(d: DecodeSettings, asShot: AsShot | null, change: Par
     temperature: b.temp ? asShot.temperature : base.temperature,
     tint: b.tint ? asShot.tint : base.tint,
     whiteBalance: b.temp && b.tint ? 'As Shot' : 'Custom',
+    temperatureAsShot:b.temp,tintAsShot:b.tint,
   };
 }
 
 export function withTemperature(d: DecodeSettings, asShot: AsShot | null, kelvin: number): DecodeSettings {
-  return { ...shownDecode(d, asShot), temperature: Math.round(kelvin), whiteBalance: 'Custom' };
+  return { ...shownDecode(d, asShot), temperature: Math.round(kelvin), whiteBalance: 'Custom',temperatureAsShot:false,tintAsShot:d.tintAsShot??modeOf(d)==='As Shot' };
 }
 
 export function withTint(d: DecodeSettings, asShot: AsShot | null, tint: number): DecodeSettings {
-  return { ...shownDecode(d, asShot), tint: Math.round(tint * 10) / 10, whiteBalance: 'Custom' };
+  return { ...shownDecode(d, asShot), tint: Math.round(tint * 10) / 10, whiteBalance: 'Custom',tintAsShot:false,temperatureAsShot:d.temperatureAsShot??modeOf(d)==='As Shot' };
 }
 
 export function withPreset(d: DecodeSettings, asShot: AsShot | null, mode: WhiteBalanceMode): DecodeSettings {
   const k = WB_KELVIN[mode];
-  if (k !== undefined) return { ...d, whiteBalance: mode, temperature: k, tint: 0 };
-  if (mode === 'As Shot') return { ...d, whiteBalance: mode, ...(asShot ? { temperature: asShot.temperature, tint: asShot.tint } : {}) };
+  if (k !== undefined) return { ...d, whiteBalance: mode, temperature: k, tint: 0,temperatureAsShot:false,tintAsShot:false };
+  if (mode === 'As Shot') return { ...d, whiteBalance: mode,temperatureAsShot:true,tintAsShot:true, ...(asShot ? { temperature: asShot.temperature, tint: asShot.tint } : {}) };
   return { ...d, whiteBalance: mode };
 }
 
@@ -92,8 +96,9 @@ export function isRawPath(path: string): boolean {
 }
 
 export interface WireDecode {
+  raw_tone?: DecodeSettings['rawTone'];
   raw_decoder?: DecodeSettings['rawDecoder'];
-  white_balance: { mode: 'as_shot' } | { mode: 'custom'; temperature_k: number; tint: number };
+  white_balance: { mode: 'as_shot' } | { mode: 'custom'; temperature_k: number; tint: number;temperature_as_shot?:boolean;tint_as_shot?:boolean };
   lens_correction?: boolean;
   lens_profile?: DecodeSettings['lensProfile'];
   apply_camera_curve?: boolean;
@@ -103,9 +108,10 @@ export interface WireDecode {
 /** `open.decode` / `redecode.decode` for a RAW; null for anything else (the host refuses it there). */
 export function decodeWire(d: DecodeSettings, isRaw: boolean): WireDecode | null {
   if (!isRaw) return null;
-  const lens = { ...(d.rawDecoder ? { raw_decoder: d.rawDecoder } : {}), ...(d.lensCorrection ? { lens_correction: true, ...(d.lensProfile ? { lens_profile: d.lensProfile } : {}) } : {}),
+  const lens = { ...(d.rawTone ? { raw_tone: d.rawTone } : {}), ...(d.rawDecoder ? { raw_decoder: d.rawDecoder } : {}), ...(d.lensCorrection ? { lens_correction: true, ...(d.lensProfile ? { lens_profile: d.lensProfile } : {}) } : {}),
     ...(d.apply_camera_curve ? { apply_camera_curve: true, ...(d.cameraCurve?.profile ? { camera_profile: d.cameraCurve.profile } : {}) } : {}) };
   if (modeOf(d) === 'As Shot') return { white_balance: { mode: 'as_shot' }, ...lens };
   const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-  return { white_balance: { mode: 'custom', temperature_k: clamp(d.temperature, 2000, 50000), tint: clamp(d.tint, -150, 150) }, ...lens };
+  return { white_balance: { mode: 'custom', temperature_k: clamp(d.temperature, 2000, 50000), tint: clamp(d.tint, -150, 150),
+    ...(d.temperatureAsShot===undefined?{}:{temperature_as_shot:d.temperatureAsShot}),...(d.tintAsShot===undefined?{}:{tint_as_shot:d.tintAsShot}) }, ...lens };
 }

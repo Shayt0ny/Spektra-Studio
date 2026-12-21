@@ -27,7 +27,7 @@ export default defineConfig({
     viewport: { width: 1600, height: 960 },
     // Current Chromium selects the software backend through ANGLE. The legacy
     // --use-gl=swiftshader flag can lose a visible canvas context on first resize.
-    launchOptions: { executablePath: chromium(), args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] },
+    launchOptions: { executablePath: chromium(), args: process.env.PW_NATIVE_GPU==='1'?[]:['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] },
   },
   webServer: {
     command: process.env.PW_DEV_SERVER ?? 'npm run dev:web',

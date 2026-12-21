@@ -11,6 +11,10 @@
 }
 
 .preview-build-summary { min-width: 0; overflow-wrap: anywhere; }
+.preview-build-percent { display:flex; gap:8px; align-items:center; }
+.preview-build-percent progress { width:90px; height:5px; accent-color:var(--accent); }
+.operation-progress { display:flex; align-items:center; gap:12px; padding:6px 12px; font-size:11px; flex:0 0 auto; color:var(--secondary-text); }
+.operation-progress progress { flex:1; min-width:80px; max-width:240px; height:7px; accent-color:var(--accent); }
 .preview-build-actions { display: flex; flex: 0 0 auto; gap: calc(8px * var(--ui-scale)); }
 .preview-build-actions button {
   flex: 0 0 auto;

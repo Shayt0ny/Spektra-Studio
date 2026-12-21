@@ -9,7 +9,7 @@ export const dirName=(p:string)=>{const i=Math.max(p.lastIndexOf('/'),p.lastInde
 export const joinPath=(dir:string,name:string)=>dir.replace(/[\\/]$/,'')+'/'+name;
 export const platform=()=>({
   sidecarLoad:(image:string)=>service.call('sidecar_load',{path:image}),
-  pairLoad:async(path:string)=>{const b=await readFile(path);if(b.length>1024*1024)throw new Refused('Pair document too large');return JSON.parse(b.toString())},
+  pairLoad:async(path:string)=>{const b=await readFile(path);if(b.length>64*1024*1024)throw new Refused('Pair document too large');return JSON.parse(b.toString())},
   ensureDir:async(path:string)=>{await mkdir(path,{recursive:true})},
   pathExists:async(path:string)=>{try{await access(path);return true}catch{return false}},
   log:(_level:string,message:string)=>process.stderr.write(message+'\n'),

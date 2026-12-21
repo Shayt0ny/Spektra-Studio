@@ -1,5 +1,11 @@
 # Windows memory residency follow-up (2026-10-18)
 
+2026-11-06: full file export/proof now retires the current session's CPU RAW
+feedback base after canonical decode, before pixel scratch is allocated.
+The engine source and recipes remain; later RAW edits can re-decode once.
+66 MP success under a 4 GiB process cap, a separate 4 GiB Vulkan allocation
+cap, exact pixels and actual Intel export: `../WINDOWS_GPU_EXPORT_LOW_MEMORY.md`.
+
 2026-10-30: compute buffers now prefer local memory, reclaim idle planes under
 pressure, then try every compatible GPU-accessible heap within its driver
 budget. This addresses small-local-heap UMA reports without disabling budget

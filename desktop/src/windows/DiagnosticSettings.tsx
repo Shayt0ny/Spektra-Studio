@@ -6,6 +6,8 @@ import { inTauri } from '../host/transport';
 import { platform, type AppPaths } from '../platform';
 import { tz } from '../i18n';
 import { diagnosticReport } from './diagnosticReport';
+import { SelfTestControls } from './SelfTestControls';
+import { selfTestStore } from '../state/selfTest';
 
 interface DiagnosticConfig {
   level: 'error' | 'info' | 'debug'; per_node: boolean; export_job_log: boolean;
@@ -37,10 +39,11 @@ export function DiagnosticSettings({ paths, hello, includePaths }: { paths: AppP
     const path = await platform().pickSave(tz('Save diagnostic bundle', '保存诊断包'), 'Spektra-Studio-diagnostics.zip', 'zip');
     if (!path) return;
     const [d, memory] = await Promise.all([host().diagnostics(), host().memoryReport().catch(() => null)]);
-    const result = await invoke<string>('diagnostics_save_bundle', { path, summary: diagnosticReport(paths, hello, d, includePaths, memory), includePaths });
+    const result = await invoke<string>('diagnostics_save_bundle', { path, summary: { ...diagnosticReport(paths, hello, d, includePaths, memory), selfTest: selfTestStore.getState().report }, includePaths });
     setNotice(`${tz('Saved', '已保存')}: ${result}`);
   });
   return <>
+    <SelfTestControls />
     <div className="settings-group">
       <h3>{tz('Recording diagnostics', '记录诊断')}</h3>
       {draft && status ? <>

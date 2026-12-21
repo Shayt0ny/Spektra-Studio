@@ -49,7 +49,11 @@ explicit `PYTHONPATH` — see README, "Parity harnesses" and "Rebaking the engin
 resources". Nothing else in this repository does. `engine/resources/` is
 tracked precisely so that building the app never needs it.
 
-**There is no CPU fallback and no Python at run time.** If something is slow,
+**macOS has no CPU fallback and no Python at run time.** The Windows maintenance
+branch now has a native C++ CPU FP64 fallback, default GPU previews/exports
+with CPU binary64 setup (`WINDOWS_GPU_EXPORT.md`), and typed
+double session residency (`WINDOWS_CPU_FP64.md`). It still has no Python at run
+time. The timing/fallback notes below describe the macOS engine. If something is slow,
 it is not "falling back" — there is nothing to fall back to. A 45 MP full
 render is 0.87 s; a number near the old numba figures means something else is
 wrong, and three such causes are already recorded (trap 18).

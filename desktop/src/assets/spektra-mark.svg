@@ -1,0 +1,19 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64" fill="none">
+  <title>Spektra Studio — film and spectrum</title>
+  <defs>
+    <linearGradient id="plate" x1="10" y1="4" x2="54" y2="62" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#30353D"/>
+      <stop offset="1" stop-color="#171B21"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#plate)"/>
+  <rect x="2.5" y="2.5" width="59" height="59" rx="14.5" stroke="#D8E0EA" stroke-opacity=".13"/>
+  <rect x="17" y="12" width="30" height="40" rx="4" fill="#151A20" stroke="#D5DDE5" stroke-width="2.8"/>
+  <path d="M23 15V49M41 15V49" stroke="#8995A5" stroke-opacity=".4" stroke-width="1.2"/>
+  <path d="M20 21V25M20 39V43M44 21V25M44 39V43" stroke="#D5DDE5" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M8 32H29" stroke="#F2F0E9" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M29 32C36 32 41 23 55 20" stroke="#79BFD2" stroke-width="3.6" stroke-linecap="round"/>
+  <path d="M29 32H55" stroke="#B19BD8" stroke-width="3.6" stroke-linecap="round"/>
+  <path d="M29 32C36 32 41 41 55 44" stroke="#E7B77D" stroke-width="3.6" stroke-linecap="round"/>
+</svg>

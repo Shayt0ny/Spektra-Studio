@@ -37,6 +37,88 @@ void check_rgb(gpu::Gpu* gpu,const Image& packed,view::Request q,const Json& tra
   }
  }
 }
+void film_strength_tests(const std::string& resources){
+ std::string e;
+ std::unique_ptr<spk_engine,decltype(&spk_engine_destroy)> engine(spk_engine_create(resources.c_str(),nullptr),spk_engine_destroy);
+ check(bool(engine),spk_last_error(nullptr));
+ std::vector<float> pixels(23*17*3);for(size_t i=0;i<pixels.size();++i)pixels[i]=.015f+float(i%53)/97;
+ spk_image image{pixels.data(),23,17,3};
+ std::unique_ptr<spk_session,decltype(&spk_session_release)> s(spk_open(engine.get(),&image,"{\"grain_active\":false,\"halation_active\":false,\"glare_active\":false,\"auto_exposure\":false,\"input_color_space\":\"ProPhoto RGB\",\"input_cctf_decoding\":false}",nullptr),spk_session_release);
+ check(bool(s),spk_last_error(engine.get()));
+ view::Request q;q.target_space="ProPhoto RGB";q.rgba16=true;q.adjustments=json("{\"enabled\":false}");
+ view::Result full,zero,mixed,source,again;
+ check(view::render(s.get(),q,full,e),e);
+ q.film_strength=0;check(view::render(s.get(),q,zero,e),e);
+ q.film_strength=.2;check(view::render(s.get(),q,mixed,e),e);
+ q.no_film=true;check(view::render(s.get(),q,source,e),e);
+ check(zero.pixels==source.pixels,"0% changed decoded-source endpoint");
+ for(size_t i=0;i<mixed.pixels.size()/2;++i)check(std::abs(double(value(mixed,i))-(.8*value(zero,i)+.2*value(full,i)))<=2,"whole-look amount is not encoded-working-space blend before grade");
+ q.no_film=false;q.film_strength=1;check(view::render(s.get(),q,again,e),e);
+ check(full.pixels==again.pixels,"100% default path changed after strength edit");
+ std::puts("ok whole-film 0/20/100% working-space endpoints");
+}
+void temporary_raw_tests(const std::string& resources){
+ std::string e;std::unique_ptr<spk_engine,decltype(&spk_engine_destroy)> engine(spk_engine_create(resources.c_str(),nullptr),spk_engine_destroy);
+ check(bool(engine),spk_last_error(nullptr));
+ std::vector<float> pixels(160*96*3);for(size_t i=0;i<pixels.size();++i)pixels[i]=.025f+float((i/3)%29)/53;
+ spk_image image{pixels.data(),160,96,3};
+ const char* base="{\"grain_active\":false,\"halation_active\":false,\"glare_active\":false,\"auto_exposure\":false,\"enlarger_lens_blur\":0,\"scanner_unsharp_radius\":10,\"scanner_unsharp_amount\":1,\"input_color_space\":\"ProPhoto RGB\",\"input_cctf_decoding\":false}";
+ using Session=std::unique_ptr<spk_session,decltype(&spk_session_release)>;
+ Session temporary(view::open_preview(engine.get(),&image,1600,960,base,nullptr),spk_session_release);
+ check(bool(temporary),spk_last_error(engine.get()));check(view::temporary_preview(temporary.get()),"temporary input lost its identity");
+ view::Request q;q.tier="live";q.rgba16=true;q.target_space="ProPhoto RGB";view::Result actual;
+ check(view::render(temporary.get(),q,actual,e),e);
+ check(actual.width==160&&actual.height==96&&actual.source_width==1600&&actual.source_height==960,"temporary input changed native/output dimensions");
+ auto control_params=json(base);control_params.set("scanner_unsharp_radius",Json(1.));
+ Session control(spk_open(engine.get(),&image,control_params.dump().c_str(),nullptr),spk_session_release);check(bool(control),spk_last_error(engine.get()));
+ view::Result reference;check(view::render(control.get(),q,reference,e),e);
+ check(actual.pixels==reference.pixels,"temporary preview USM ignored native/current pixel ratio");
+ for(const char* tier:{"preview","full"}){q.tier=tier;check(!view::render(temporary.get(),q,reference,e),"temporary input accepted non-live tier");}
+ spk_result result{};check(spk_render(temporary.get(),"full",&result)!=SPK_OK,"public full render accepted temporary input");
+ check(spk_solve(temporary.get(),"both",nullptr)!=SPK_OK,"solve accepted temporary input");
+ view::SourceSample sample;check(!view::sample_source(temporary.get(),.5,.5,sample,e),"neutral pick accepted temporary input");
+ q.tier="live";q.export_intent=true;check(!view::render(temporary.get(),q,reference,e),"export accepted temporary input");
+ std::puts("ok temporary RAW input retains native dimensions/USM ratio and rejects full, solve, neutral and export");
+}
+void creative_lut_tests(const std::string& resources){
+ for(bool cpu:{false,true}){
+  std::string e;std::unique_ptr<gpu::Gpu> device(cpu?gpu::Gpu::create_cpu64(e):gpu::Gpu::create_vulkan(resources+"/vulkan",e));check(bool(device),e);
+  std::vector<uint16_t> codes={13107,26214,39321,65535};Image input;input.w=input.h=1;input.c=2;input.buf=device->upload(codes.data(),8,e);check(input.valid(),e);
+  Json identity=json("{\"source_color_space\":\"ProPhoto RGB\",\"target_color_space\":\"ProPhoto RGB\"}");
+  view::Request q;q.rgba16=true;q.target_space="ProPhoto RGB";
+  const auto blue=json("{\"version\":1,\"name\":\"blue\",\"kind\":\"1d\",\"size\":2,\"inputSpace\":\"srgb\",\"domainMin\":[0,0,0],\"domainMax\":[1,1,1],\"amount\":100,\"table\":[0,0,1,0,0,1]}");
+  q.adjustments.set("creativeLut",blue);view::Result actual;
+  check(view::process(device.get(),input,q,identity,nullptr,0,actual,e),e);
+  const double linear[]={.1405813,.0281641,.8654443};
+  for(unsigned c=0;c<3;c++)check(std::abs(int(value(actual,c))-int(quant(std::pow(linear[c],1/1.8))))<=2,"creative LUT did not convert display-sRGB blue to encoded ProPhoto");
+  auto disabled=blue;disabled.set("amount",Json(0.));q.adjustments.set("creativeLut",disabled);
+  check(view::process(device.get(),input,q,identity,nullptr,0,actual,e),e);
+  for(unsigned c=0;c<3;c++)check(value(actual,c)==codes[c],"zero LUT strength changed print");
+  const auto unit=json("{\"version\":1,\"name\":\"identity\",\"kind\":\"3d\",\"size\":2,\"inputSpace\":\"srgb\",\"domainMin\":[0,0,0],\"domainMax\":[1,1,1],\"amount\":100,\"table\":[0,0,0,1,0,0,0,1,0,1,1,0,0,0,1,1,0,1,0,1,1,1,1,1]}");
+  q.adjustments.set("creativeLut",unit);check(view::process(device.get(),input,q,identity,nullptr,0,actual,e),e);
+  for(unsigned c=0;c<3;c++)check(value(actual,c)==codes[c],"unit LUT changed print");
+  for(const auto& invalid:{"size","inputSpace","domainMax"}){
+   auto bad=blue;if(std::string(invalid)=="size")bad.set(invalid,Json(65.));else if(std::string(invalid)=="inputSpace")bad.set(invalid,Json("log"));else bad.set(invalid,json("[0,1,1]"));
+   q.adjustments.set("creativeLut",bad);check(!view::process(device.get(),input,q,identity,nullptr,0,actual,e),"malformed creative LUT accepted");
+  }
+ }
+ std::puts("ok native CPU/GPU creative LUT sRGB primary oracle, zero/identity and validation");
+}
+void detail_tests(const std::string& resources){
+ std::string e;std::unique_ptr<gpu::Gpu> gpu(gpu::Gpu::create_vulkan(resources+"/vulkan",e));check(bool(gpu),e);
+ std::vector<uint16_t> red={65535,0,0,65535};Image input;input.w=1;input.h=1;input.c=2;input.buf=gpu->upload(red.data(),8,e);check(input.valid(),e);
+ Json identity=json("{\"source_color_space\":\"ProPhoto RGB\",\"target_color_space\":\"ProPhoto RGB\"}");
+ view::Request q;q.rgba16=true;q.target_space="ProPhoto RGB";q.adjustments=json("{\"hsl\":{\"red\":{\"hue\":30,\"saturation\":-50,\"luminance\":0}}}");view::Result out;
+ check(view::process(gpu.get(),input,q,identity,nullptr,0,out,e),e);
+ check(std::abs(int(value(out,0))-49151)<=1&&std::abs(int(value(out,1))-32768)<=1&&std::abs(int(value(out,2))-16384)<=1,"HSL red -> orange numeric oracle failed");
+ q.adjustments.set("enabled",Json(false));check(view::process(gpu.get(),input,q,identity,nullptr,0,out,e),e);
+ check(value(out,0)==65535&&value(out,1)==0&&value(out,2)==0,"Post-Dev bypass retained HSL");
+ std::vector<uint16_t> pattern(64*64*4);for(size_t i=0;i<64*64;i++){pattern[4*i]=pattern[4*i+1]=pattern[4*i+2]=i%2?39321:26214;pattern[4*i+3]=65535;}
+ input.w=input.h=64;input.buf=gpu->upload(pattern.data(),pattern.size()*2,e);check(input.valid(),e);
+ for(int amount:{-100,100}) {q.adjustments=Json::object();q.adjustments.set("texture",Json(double(amount)));check(view::process(gpu.get(),input,q,identity,nullptr,0,out,e),e);
+  check(amount>0?value(out,4)>39321:value(out,4)<39321,"texture did not enhance/soften local detail");}
+ std::puts("ok HSL scalar oracle, grey/bypass and bounded texture enhancement/softening");
+}
 void cineon_tests(const std::string& resources){
  std::string e;std::unique_ptr<gpu::Gpu> gpu(gpu::Gpu::create_vulkan(resources+"/vulkan",e));check(bool(gpu),e);
  constexpr uint32_t n=1024;std::vector<float> input(n*3),actual(n*3);std::array<float,42> p{};
@@ -146,6 +228,31 @@ void source_detail_tests(const std::string& resources){
  check(distinct.size()>1000&&(uint32_t(previous)*255+32767)/65535==255&&eight.pixels[(n-1)*4]==255,"source precision flattened highlight distinctions or dimmed displayed white");
  std::puts("source precision: 1024 highlight levels retained, opaque alpha, unchanged eight-bit compatibility and white point passed");
 }
+void tone_cast_tests(const std::string& resources){
+ std::string e;std::unique_ptr<gpu::Gpu> gpu(gpu::Gpu::create_vulkan(resources+"/vulkan",e));check(bool(gpu),e);
+ const uint32_t n=1025;std::vector<uint16_t> pixels(n*4);for(uint32_t i=0;i<n;i++){for(uint32_t c=0;c<3;c++)pixels[4*i+c]=quant(double(i)/(n-1));pixels[4*i+3]=65535;}
+ Image input;input.w=n;input.h=1;input.c=2;input.buf=gpu->upload(pixels.data(),pixels.size()*2,e);check(input.valid(),e);
+ view::Request q;q.rgba16=true;q.target_space="ProPhoto RGB";Json identity=json("{\"source_color_space\":\"ProPhoto RGB\",\"target_color_space\":\"ProPhoto RGB\"}");view::Result out,base;
+ check(view::process(gpu.get(),input,q,identity,nullptr,0,base,e),e);
+ for(const char* key:{"shadows","highlights","contrast","blackPoint","whitePoint"})for(double amount:{-100.,100.}){
+  q.adjustments=Json::object();q.adjustments.set(key,Json(amount));check(view::process(gpu.get(),input,q,identity,nullptr,0,out,e),e);
+  for(uint32_t i=1;i<n;i++)check(value(out,4*i)>=value(out,4*(i-1)),std::string("native tone inversion: ")+key);
+  if(std::string(key)=="shadows")check(value(out,0)==0&&std::abs(int(value(out,4*768))-int(pixels[4*768]))<=1,"shadows lift black or move highlights");
+ }
+ std::vector<uint16_t> colors={quant(.04),quant(.08),quant(.02),65535,quant(.5),quant(.4),quant(.3),65535,0,65535,0,65535};input.w=3;input.buf=gpu->upload(colors.data(),colors.size()*2,e);
+ q.adjustments=json("{\"shadows\":100}");check(view::process(gpu.get(),input,q,identity,nullptr,0,out,e),e);
+ check(value(out,1)>colors[1]&&std::abs(double(value(out,0))/value(out,1)-double(colors[0])/colors[1])<.001,"native shadows bleach saturated colour");
+ q.adjustments=Json::object();check(view::process(gpu.get(),input,q,identity,nullptr,0,base,e),e);
+ q.adjustments=json("{\"castRemoval\":{\"enabled\":false,\"red\":0.2,\"green\":-0.1,\"blue\":-0.1}}");check(view::process(gpu.get(),input,q,identity,nullptr,0,out,e)&&out.pixels==base.pixels,"disabled cast changed pixels");
+ q.adjustments=json("{\"castRemoval\":{\"enabled\":true,\"red\":0.2,\"green\":-0.1,\"blue\":-0.1}}");check(view::process(gpu.get(),input,q,identity,nullptr,0,out,e),e);
+ double linear[3],corrected[3],y=0,oy=0;const double weights[]={.28804,.711874,.000086};
+ for(int c=0;c<3;c++){double code=double(colors[4+c])/65535;linear[c]=code<.03125?code/16:std::pow(code,1.8);corrected[c]=linear[c]*std::pow(10.,c==0?.2:-.1);y+=linear[c]*weights[c];oy+=corrected[c]*weights[c];}
+ for(int c=0;c<3;c++){double v=corrected[c]*y/oy;int expected=quant(v<1./512?v*16:std::pow(v,1/1.8));check(std::abs(int(value(out,4+c))-expected)<=3,"native density correction/luminance oracle mismatch");}
+ check(value(out,8)==0&&value(out,10)==0,"cast introduced colour into pure green's zero channels");
+ q.adjustments.set("enabled",Json(false));check(view::process(gpu.get(),input,q,identity,nullptr,0,out,e)&&out.pixels==base.pixels,"grade bypass retained density correction");
+ q.adjustments=json("{\"castRemoval\":{\"enabled\":true,\"red\":1}}");check(!view::process(gpu.get(),input,q,identity,nullptr,0,out,e),"out-of-range density accepted");
+ std::puts("ok native shadows/contrast/black/white monotonicity, chroma, optional density and linear-luminance oracle");
+}
 void process_tests(const std::string& resources){
  std::string e;std::unique_ptr<gpu::Gpu> gpu(gpu::Gpu::create_vulkan(resources+"/vulkan",e));check(bool(gpu),e);
  const uint32_t W=256,H=256;std::vector<uint16_t> px(size_t(W)*H*4);
@@ -167,7 +274,7 @@ void process_tests(const std::string& resources){
  q.adjustments=json("{\"exposure\":1}");
  check(view::process(gpu.get(),packed,q,identity,nullptr,0,r,e),e);
  int maxerr=0;
- for(size_t i=0;i<px.size();++i)if(i%4!=3){double x=double(px[i])/65535;auto want=quant(std::pow(std::pow(x,2.2)*2,1/2.2));maxerr=std::max(maxerr,std::abs(int(value(r,i))-want));}
+ for(size_t i=0;i<px.size();++i)if(i%4!=3){double x=double(px[i])/65535;double linear=(x<.03125?x/16:std::pow(x,1.8))*2;auto want=quant(linear<1./512?linear*16:std::pow(linear,1/1.8));maxerr=std::max(maxerr,std::abs(int(value(r,i))-want));}
  check(maxerr<=3,"ProPhoto exposure CPU oracle exceeds 3 UNORM16 codes: "+std::to_string(maxerr));
  q.adjustments=json("{\"curves\":{\"rgb\":{\"points\":[[0,0.1],[1,0.9]]}}}");
  check(view::process(gpu.get(),packed,q,identity,nullptr,0,r,e),e);maxerr=0;
@@ -201,6 +308,12 @@ void process_tests(const std::string& resources){
 }
 void cache_tests(const std::string& resources){
  using Engine=std::unique_ptr<spk_engine,decltype(&spk_engine_destroy)>;Engine engine(spk_engine_create(resources.c_str(),nullptr),spk_engine_destroy);check(bool(engine),spk_last_error(nullptr));
+ // The product output override must not move the public/physical default.
+ char* defaults=nullptr;const float* default_cmax=nullptr;uint32_t default_count=0;
+ check(spk_output_transform(engine.get(),"ProPhoto RGB","sRGB",nullptr,&defaults,&default_cmax,&default_count)==SPK_OK,spk_last_error(engine.get()));
+ const Json physical=json(defaults);spk_string_free(defaults);
+ const auto& knee=physical.at("gamut_compress").at("k").items();
+ check(knee[12].as_double()==0&&knee[13].as_double()==1&&knee[14].as_double()==6&&physical.at("gamut_compress").at("lightness_compression_active").as_bool(),"desktop policy changed the physical output default");
  std::vector<float> px(32*24*3);for(size_t i=0;i<px.size();++i)px[i]=float(.01+.5*double(i%211)/211);
  spk_image image{px.data(),32,24,3};using Session=std::unique_ptr<spk_session,decltype(&spk_session_release)>;
  Session s(spk_open(engine.get(),&image,"{\"grain_active\":false,\"halation_active\":false,\"glare_active\":false,\"auto_exposure\":false}",nullptr),spk_session_release);check(bool(s),spk_last_error(engine.get()));
@@ -222,7 +335,7 @@ void cache_tests(const std::string& resources){
  packed.buf=reference_gpu->upload_persistent(first.pixels.data(),first.pixels.size(),e);check(bool(packed.buf),e);
  for(size_t i=0;i<2;++i){
   char* text=nullptr;const float* cmax=nullptr;uint32_t count=0;
-  check(spk_output_transform(engine.get(),"ProPhoto RGB",spaces[i],"{\"lightness_compression_active\":false}",&text,&cmax,&count)==SPK_OK,spk_last_error(engine.get()));
+  check(spk_output_transform(engine.get(),"ProPhoto RGB",spaces[i],"{\"lightness_compression_active\":false,\"knee\":[0.7,0.995,6]}",&text,&cmax,&count)==SPK_OK,spk_last_error(engine.get()));
   Json transform=json(text);spk_string_free(text);check(cmax&&count>0,"public transform is missing its CAM16 table");
   q.target_space=spaces[i];view::Result reference;view::Request mapped=q;mapped.export_intent=true;
   check(view::process(reference_gpu.get(),packed,mapped,transform,cmax,count,reference,e),e);
@@ -240,14 +353,66 @@ void cache_tests(const std::string& resources){
  std::puts("view cache: print/gamut-table reuse, exact chroma-only transform parity, grade, legacy invalidation, byte parity, parameter invalidation and ownership passed");
 }
 
+void cpu_output_tests(const std::string& resources){
+ // A real CPU physical buffer crosses the fixed RGBA16 boundary. Exercise
+ // multiple bounded transfer chunks, every 16-bit code and a partial group.
+ {
+  std::string e;std::unique_ptr<gpu::Gpu> cpu(gpu::Gpu::create_cpu64(e));
+  std::unique_ptr<gpu::Gpu> hardware(gpu::Gpu::create_vulkan(resources+"/vulkan",e,true));
+  check(bool(cpu)&&bool(hardware),e);check(!hardware->is_cpu(),"hybrid selected software rendering");
+  check(hardware->check_math_mode(e),e);
+  const uint32_t w=1537,h=1025;std::vector<uint16_t> codes(size_t(w)*h*4);
+  for(size_t p=0;p<size_t(w)*h;p++){codes[4*p]=uint16_t(p);codes[4*p+1]=uint16_t(p*37);codes[4*p+2]=uint16_t(p*53);codes[4*p+3]=65535;}
+  Image print;print.w=w;print.h=h;print.c=2;print.buf=cpu->upload(codes.data(),codes.size()*2,e);check(print.valid(),e);
+  view::Request q;q.rgba16=true;q.target_space="ProPhoto RGB";q.adjustments=json("{\"enabled\":false}");
+  const Json identity=json("{\"source_color_space\":\"ProPhoto RGB\",\"target_color_space\":\"ProPhoto RGB\"}");
+  view::Result hybrid;check(view::process_hybrid(cpu.get(),hardware.get(),print,q,identity,nullptr,0,hybrid,e),e);
+  check(hybrid.output_processor=="gpu"&&hybrid.transfer_bytes==print.bytes(),"hybrid output did not use hardware");
+  check(hybrid.pixels.size()==codes.size()*2&&std::memcmp(hybrid.pixels.data(),codes.data(),hybrid.pixels.size())==0,"hybrid changed physical print codes");
+  std::vector<uint16_t> retained(codes.size());check(cpu->read(print.buf.get(),0,retained.data(),retained.size()*2,e),e);
+  check(retained==codes,"GPU output modified the CPU physical print");
+  q.adjustments=json("{\"exposure\":0.3,\"shadows\":25,\"vibrance\":17}");
+  q.geometry=json("{\"quarterTurns\":1,\"crop\":{\"x\":0.1,\"y\":0.05,\"width\":0.8,\"height\":0.9}}");
+  check(view::process_hybrid(cpu.get(),hardware.get(),print,q,identity,nullptr,0,hybrid,e),e);
+  Image direct;direct.w=w;direct.h=h;direct.c=2;direct.buf=hardware->upload(codes.data(),codes.size()*2,e);check(direct.valid(),e);
+  view::Result reference;check(view::process(hardware.get(),direct,q,identity,nullptr,0,reference,e),e);
+  check(hybrid.width==reference.width&&hybrid.height==reference.height&&hybrid.pixels==reference.pixels,"hybrid crop/turn/grade disagrees with direct GPU output");
+  q.cancelled=[](){return true;};check(!view::process_hybrid(cpu.get(),hardware.get(),print,q,identity,nullptr,0,hybrid,e),"hybrid transfer ignored cancellation");
+  std::puts("hybrid output: exact physical print, bounded transfer, hardware grade/crop/turn and cancellation passed");
+ }
+ using Engine=std::unique_ptr<spk_engine,decltype(&spk_engine_destroy)>;Engine engine(spk_engine_create(resources.c_str(),nullptr),spk_engine_destroy);check(bool(engine),spk_last_error(nullptr));
+ std::string e;std::unique_ptr<gpu::Gpu> gpu(gpu::Gpu::create_vulkan(resources+"/vulkan",e));check(bool(gpu),e);
+ const uint32_t w=193,h=103;std::vector<uint16_t> pixels(w*h*4);for(size_t p=0;p<w*h;p++){for(size_t c=0;c<3;c++)pixels[4*p+c]=uint16_t((p*7919+c*13123)%65536);pixels[4*p+3]=65535;}
+ // Smooth neutral/moderate/saturated ramps accompany the random table probes.
+ for(uint32_t y=0;y<8;++y)for(uint32_t x=0;x<w;++x)for(uint32_t c=0;c<3;++c){
+  const double t=double(x)/(w-1);double v=t;
+  if(y==1)v=.2+.35*t+(double(c)-1)*.025;
+  else if(y>=2)v=(c==(y-2)%3)?t:.03+.12*(1-t);
+  pixels[(size_t(y)*w+x)*4+c]=quant(v);
+ }
+ Image input;input.w=w;input.h=h;input.c=2;input.buf=gpu->upload(pixels.data(),pixels.size()*2,e);check(input.valid(),e);
+ for(const char* space:{"sRGB","Display P3","ProPhoto RGB","Adobe RGB (1998)","ITU-R BT.2020"}){
+  char* text=nullptr;const float* cmax=nullptr;uint32_t count=0;check(spk_output_transform(engine.get(),"ProPhoto RGB",space,"{\"lightness_compression_active\":false,\"knee\":[0.7,0.995,6]}",&text,&cmax,&count)==SPK_OK,spk_last_error(engine.get()));Json transform=json(text);spk_string_free(text);
+  for(bool sixteen:{false,true}){
+   view::Request q;q.export_intent=true;q.target_space=space;q.output_channels=3;q.rgba16=sixteen;q.adjustments=json("{\"enabled\":false}");
+   view::Result cpu,device;check(view::process(gpu.get(),input,q,transform,cmax,count,device,e),e);q.cpu_output=true;check(view::process(gpu.get(),input,q,transform,cmax,count,cpu,e),e);
+   check(cpu.width==device.width&&cpu.height==device.height&&cpu.pixels.size()==device.pixels.size(),"CPU output layout differs");
+   int worst=0;double sum=0;for(size_t i=0;i<w*h*3;i++){int delta=std::abs((sixteen?int(value(cpu,i)):int(cpu.pixels[i]))-(sixteen?int(value(device,i)):int(device.pixels[i])));worst=std::max(worst,delta);sum+=delta;}
+   std::printf("CPU/GPU colour %s %d-bit: max=%d mean=%.4f codes\n",space,sixteen?16:8,worst,sum/(w*h*3));
+   check(worst<=(sixteen?8:1)&&sum/(w*h*3)<(sixteen?.25:.01),"CPU/GPU colour reference diverged");
+   q.cancelled=[](){return true;};check(!view::process(gpu.get(),input,q,transform,cmax,count,cpu,e)&&e.find("cancelled")!=std::string::npos,"CPU output ignored cancellation");
+  }
+ }
+ std::puts("ok CPU output tiled readback/packing, five-space reference parity and cancellation");
+}
 void proof_tests(const std::string& resources){
  using Engine=std::unique_ptr<spk_engine,decltype(&spk_engine_destroy)>;Engine engine(spk_engine_create(resources.c_str(),nullptr),spk_engine_destroy);check(bool(engine),spk_last_error(nullptr));
  std::vector<float> px(37*29*3);for(size_t i=0;i<px.size();++i)px[i]=float(.001+.9*double((i*71)%251)/251);
  spk_image image{px.data(),37,29,3};using Session=std::unique_ptr<spk_session,decltype(&spk_session_release)>;
  Session s(spk_open(engine.get(),&image,"{\"grain_active\":false,\"halation_active\":false,\"glare_active\":false,\"auto_exposure\":false}",nullptr),spk_session_release);check(bool(s),spk_last_error(engine.get()));
  std::string e;Blob blob;Colour colour;check(blob.open(resources+"/spektrafilm_constants.bin",e)&&colour.init(blob,e),e);
- for(const char* space:{"sRGB","Display P3","ProPhoto RGB","Adobe RGB (1998)","ITU-R BT.2020"})for(bool sixteen:{false,true}){
-  view::Request q;q.export_intent=true;q.output_channels=3;q.rgba16=sixteen;q.target_space=space;q.long_edge=23;
+ for(bool cpu:{false,true})for(const char* space:{"sRGB","Display P3","ProPhoto RGB","Adobe RGB (1998)","ITU-R BT.2020"})for(bool sixteen:{false,true}){
+  view::Request q;q.cpu_output=cpu;q.export_intent=true;q.output_channels=3;q.rgba16=sixteen;q.target_space=space;q.long_edge=23;
   q.adjustments=json("{\"exposure\":0.7,\"saturation\":35}");q.geometry=json("{\"quarterTurns\":1,\"crop\":{\"x\":0.1,\"y\":0.1,\"width\":0.8,\"height\":0.8}}");
   view::Result file,proof,repeat;check(view::render(s.get(),q,file,e),e);
   q.proof_long_edge=11;q.proof_display="sRGB";check(view::render(s.get(),q,proof,e),e);
@@ -284,7 +449,7 @@ void proof_tests(const std::string& resources){
  Image packed;packed.w=original.width;packed.h=original.height;packed.c=2;packed.buf=gpu->upload_persistent(original.pixels.data(),original.pixels.size(),e);check(bool(packed.buf),e);
  for(const char* space:{"sRGB","ProPhoto RGB"}){
   char* text=nullptr;const float* cmax=nullptr;uint32_t n=0;
-  check(spk_output_transform(engine.get(),"ProPhoto RGB",space,"{\"lightness_compression_active\":false}",&text,&cmax,&n)==SPK_OK,spk_last_error(engine.get()));Json transform=json(text);spk_string_free(text);
+  check(spk_output_transform(engine.get(),"ProPhoto RGB",space,"{\"lightness_compression_active\":false,\"knee\":[0.7,0.995,6]}",&text,&cmax,&n)==SPK_OK,spk_last_error(engine.get()));Json transform=json(text);spk_string_free(text);
   view::Request q;q.rgba16=true;q.export_intent=true;q.target_space=space;view::Result reference,actual;
   check(view::process(gpu.get(),packed,q,transform,cmax,n,reference,e),e);check(view::render(s.get(),q,actual,e),e);
   check(actual.pixels==reference.pixels,"export applied a second lightness shoulder or skipped same-space chroma mapping");
@@ -402,4 +567,4 @@ void residency_tests(const std::string& resources){
  std::puts("view residency: exact random pixels, aliases, rollback, automatic restore, RNG continuation and suspended-close cleanup passed");
 }
 }
-int main(int argc,char** argv){try{check(argc==2,"resource directory required");source_detail_tests(argv[1]);minification_tests(argv[1]);process_tests(argv[1]);cache_tests(argv[1]);proof_tests(argv[1]);cineon_tests(argv[1]);residency_tests(argv[1]);return 0;}catch(const std::exception& e){std::fprintf(stderr,"%s\n",e.what());return 1;}}
+int main(int argc,char** argv){try{check(argc==2||(argc==3&&std::strcmp(argv[2],"--output-policy")==0),"resource directory required");if(argc==3){cache_tests(argv[1]);source_detail_tests(argv[1]);cpu_output_tests(argv[1]);proof_tests(argv[1]);return 0;}creative_lut_tests(argv[1]);cpu_output_tests(argv[1]);tone_cast_tests(argv[1]);temporary_raw_tests(argv[1]);source_detail_tests(argv[1]);minification_tests(argv[1]);process_tests(argv[1]);cache_tests(argv[1]);proof_tests(argv[1]);film_strength_tests(argv[1]);detail_tests(argv[1]);cineon_tests(argv[1]);residency_tests(argv[1]);return 0;}catch(const std::exception& e){std::fprintf(stderr,"%s\n",e.what());return 1;}}

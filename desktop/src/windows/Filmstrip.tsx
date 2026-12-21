@@ -6,14 +6,17 @@
 // Click opens (and collapses the picked set); Ctrl/Cmd-click toggles one
 // frame in the set and leaves the canvas where it is.
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronLeft, ChevronRight } from '../controls/icons';
 import { click, moveFrame, saveFrameOrder, selectRelative, sessionStore, useSession } from '../state/session';
 import { installFrameDrag } from './frameDrag';
 import { thumbs } from '../state/thumbs';
 import { type Geometry, GEOMETRY_DEFAULT } from '@shared/geometry';
 import { thumbnailGeometryPlan } from '@shared/surfaces';
-import { t } from '../i18n';
+import { t, tz } from '../i18n';
+import { PhotoContextMenu, PhotoRating } from './PhotoContextMenu';
+import { useLibrary } from '../lighttable/library';
+import { photoDecision, type Decision } from '../lighttable/identity';
 
 export function Filmstrip() {
   const frames = useSession((s) => s.frames);
@@ -22,8 +25,32 @@ export function Filmstrip() {
   const live = useSession((s) => s.sidecar.geometry);
   const saved = useSession((s) => s.savedGeometry);
   const batch = useSession((s) => s.batchExporting);
+  const photos = useLibrary(s => s.photos);
+  const [decisionFilter, setDecisionFilter] = useState<Decision | 'all'>('all');
+  const filteredFrames = useMemo(() => decisionFilter === 'all' ? frames : frames.filter(f => photoDecision(photos[f.path]?.decision) === decisionFilter), [frames, photos, decisionFilter]);
+  const navigate = (direction: number) => {
+    if (decisionFilter === 'all') { selectRelative(direction); return; }
+    const index = filteredFrames.findIndex(f => f.path === selection);
+    const file = filteredFrames[Math.max(0, Math.min(filteredFrames.length - 1, index + direction))];
+    if (file) click(file.path);
+  };
   const strip = useRef<HTMLDivElement>(null);
   const [, visibleChanged] = useState(0);
+  useEffect(() => {
+    const root = strip.current;
+    if (!root) return;
+    const wheel = (event: WheelEvent) => {
+      if (event.ctrlKey) return;
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (!delta) return;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? root.clientWidth : 1;
+      event.preventDefault();
+      event.stopPropagation();
+      root.scrollLeft += delta * unit;
+    };
+    root.addEventListener('wheel', wheel, { passive: false });
+    return () => root.removeEventListener('wheel', wheel);
+  }, []);
   useEffect(() => strip.current ? installFrameDrag(strip.current, {
     enabled: () => !sessionStore.getState().batchExporting,
     reorder: moveFrame,
@@ -76,21 +103,24 @@ export function Filmstrip() {
       active = false; root.removeEventListener('scroll', update); window.removeEventListener('resize', update);
       resize?.disconnect(); thumbs.setFilmstripPaths([]);
     };
-  }, [frames]);
+  }, [filteredFrames]);
   useEffect(() => {
     const el = strip.current?.querySelector('.thumb.open');
     el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [selection]);
   return (
     <div className="filmstrip" data-testid="filmstrip">
-      <button className="strip-chevron" onClick={() => selectRelative(-1)} disabled={batch} aria-label="Previous">
+      <select className="filmstrip-flag-filter" data-testid="filmstrip-flag-filter" value={decisionFilter} aria-label={tz('Filter selection flags','筛选选片标记')} onChange={e => setDecisionFilter(e.target.value as Decision | 'all')}>
+        <option value="all">{tz('All','全部')}</option><option value="keep">⚑ {tz('Keep','保留')}</option><option value="reject">× {tz('Reject','排除')}</option><option value="unmarked">{tz('Unmarked','未标记')}</option>
+      </select>
+      <button className="strip-chevron" onClick={() => navigate(-1)} disabled={batch} aria-label="Previous">
         <ChevronLeft />
       </button>
       <div className="filmstrip-cells" ref={strip}>
         {frames.length === 0 && <span className="caption">{t('statusEmptyFilmstrip').replace('⌘O', 'Ctrl+O')}</span>}
-        {frames.map((f) => (
-          <div
-            key={f.path}
+        {frames.length > 0 && filteredFrames.length === 0 && <span className="caption">{tz('No photos match this flag.','没有符合此标记的照片。')}</span>}
+        {filteredFrames.map((f) => (
+          <PhotoContextMenu key={f.path} file={batch?null:f} onOpen={()=>click(f.path)}><div
             className={'thumb' + (f.path === selection ? ' open' : '') + (picked.includes(f.path) ? ' picked' : '')}
             onClick={(e) => click(f.path, e.ctrlKey || e.metaKey)}
             draggable={false}
@@ -100,10 +130,11 @@ export function Filmstrip() {
           >
             <Thumb path={f.path} geometry={f.path === selection ? live : (saved[f.path] ?? GEOMETRY_DEFAULT)} source="filmstrip" />
             <span className="thumb-name">{f.name}</span>
-          </div>
+            <PhotoRating path={f.path} />
+          </div></PhotoContextMenu>
         ))}
       </div>
-      <button className="strip-chevron" onClick={() => selectRelative(1)} disabled={batch} aria-label="Next">
+      <button className="strip-chevron" onClick={() => navigate(1)} disabled={batch} aria-label="Next">
         <ChevronRight />
       </button>
     </div>

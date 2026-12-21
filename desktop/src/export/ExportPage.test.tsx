@@ -18,7 +18,7 @@ vi.mock('../state/session', async () => {
   const { createStore } = await import('zustand/vanilla');
   const { useStore } = await import('zustand');
   const sessionStore = createStore<SessionState>(() => ({} as SessionState));
-  return { sessionStore, select: fake.select, setPages: vi.fn(),
+  return { sessionStore, exportEditSources: () => ({ load: fake.sidecarLoad }), select: fake.select, setPages: vi.fn(),
     useSession: <T,>(selector: (s: SessionState) => T) => useStore(sessionStore, selector) };
 });
 vi.mock('../state/settings', () => ({ settingsStore: { getState: () => ({ recalculateEffectsAfterCrop: false }) } }));

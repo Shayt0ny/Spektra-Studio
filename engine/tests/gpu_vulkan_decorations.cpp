@@ -43,6 +43,16 @@ int main(int argc,char** argv) {
         const auto plain=render(session.get(),q);
         set(session.get(),R"({"date_imprint_active":true})");
         const auto baseline=render(session.get(),q);
+        spk_result physical{};
+        check(spk_render(session.get(),"full",&physical)==SPK_OK,spk_last_error(engine.get()));
+        check(physical.width==baseline.width&&physical.height==baseline.height,"physical/view dimensions differ");
+        int physical_error=0;
+        for(uint32_t y=0;y<baseline.height;++y)for(uint32_t x=0;x<baseline.width;++x)for(size_t c=0;c<3;++c)
+            physical_error=std::max(physical_error,std::abs(code(baseline,size_t(y)*baseline.width+x,c)-
+                int(physical.rgba16[(size_t(y)*physical.row_stride_px+x)*4+c])));
+        spk_result_free(&physical);
+        std::printf("original physical pipeline vs desktop view: max RGB16 difference %d\n",physical_error);
+        check(physical_error<=1,"desktop view replaced physical border/date exposure with an overlay");
         if(argc==3) {
             std::ofstream file(std::string(argv[2])+"-baseline.rgba16",std::ios::binary);
             file.write(reinterpret_cast<const char*>(baseline.pixels.data()),baseline.pixels.size());
@@ -62,66 +72,51 @@ int main(int argc,char** argv) {
         }
         check(border.size()>100,"test has no nonblack film-border samples");
         check(date.size()>100,"test has no visible in-picture date samples");
-        const uint32_t mid=baseline.width/2, top=uint32_t(std::lround(y0*baseline.height));
-        int seam_overshoot=0;
-        for(int dy=-3;dy<=3;++dy)for(size_t c=0;c<3;++c) {
-            const int inside=code(baseline,size_t(top+8)*baseline.width+mid,c);
-            const int outside=code(baseline,size_t(top-8)*baseline.width+mid,c);
-            seam_overshoot=std::max(seam_overshoot,code(baseline,size_t(int(top)+dy)*baseline.width+mid,c)-std::max(inside,outside));
-        }
-        std::printf("flat-photo gate seam: overshoot %d RGB16 codes\n",seam_overshoot);
-        check(seam_overshoot<=128,"gate seam adds a bright/colored fringe to a flat photograph");
-        // Antialiased edges intentionally contain some background photograph.
-        // Compare the high-coverage ink cores for color independence instead.
-        std::vector<bool> ink(size_t(baseline.width)*baseline.height,false);
-        for(size_t p:date)ink[p]=true;
-        date.erase(std::remove_if(date.begin(),date.end(),[&](size_t p){
-            for(int y=-2;y<=2;++y)for(int x=-2;x<=2;++x)
-                if(!ink[size_t(ptrdiff_t(p)+ptrdiff_t(y)*baseline.width+x)])return true;
-            return false;
-        }),date.end());
-        std::printf("opaque date core: %zu samples\n",date.size());
-        check(date.size()>=100,"test has no high-coverage date ink samples");
+        // Layer 2 acts on the developed print, including the burned-in date.
         q.adjustments=json(R"({"enabled":true,"exposure":1.5,"temperature":70,"tint":-40,"saturation":-50})");
         const auto graded=render(session.get(),q);
-        int border_error=0;for(size_t p:border)border_error=std::max(border_error,difference(baseline,graded,p));
-        int ink_error=0;for(size_t p:date)ink_error=std::max(ink_error,difference(baseline,graded,p));
-        std::printf("border after photo grade: max RGB16 difference %d (%zu samples)\n",border_error,border.size());
-        std::printf("date core after photo grade: max RGB16 difference %d\n",ink_error);
-        check(border_error<=1,"photo grading recolors the film border");
-        check(ink_error<=1,"photo grading recolors opaque date ink");
+        size_t changed=0;for(size_t p:date)if(difference(baseline,graded,p)>100)++changed;
+        check(changed>date.size()/2,"Post-Dev bypassed the physically developed date");
         q.adjustments=json(R"({"enabled":false})");q.film_strength=0;
         const auto zero=render(session.get(),q);
-        size_t retained=0;for(size_t p:date) if(difference(baseline,zero,p)<1000)++retained;
-        std::printf("date at zero film strength: %zu/%zu samples retained\n",retained,date.size());
-        check(retained>date.size()*9/10,"film-strength blend erases or recolors the date");
+        changed=0;for(size_t p:date)if(difference(baseline,zero,p)>100)++changed;
+        check(changed>date.size()/2,"zero film strength retained a separate date overlay");
         q.film_strength=1;
         set(session.get(),R"({"exposure_compensation_ev":2,"print_exposure":0.5,"m_filter_shift":0.1})");
         const auto exposed=render(session.get(),q);
-        border_error=0;for(size_t p:border)border_error=std::max(border_error,difference(baseline,exposed,p));
-        check(border_error<=1,"photo exposure or enlarger filter recolors the film border");
-        retained=0;for(size_t p:date)if(difference(baseline,exposed,p)<1000)++retained;
-        std::printf("date after photo exposure/filter: %zu/%zu samples retained\n",retained,date.size());
-        check(retained>date.size()*9/10,"photo exposure or enlarger filter recolors the date");
+        changed=0;for(size_t p:date)if(difference(baseline,exposed,p)>100)++changed;
+        std::printf("date samples responding to scene exposure/print: %zu/%zu\n",changed,date.size());
+        check(changed>date.size()/2,"date does not respond to the photographic/print stages");
         set(session.get(),R"({"date_imprint_size":1.8,"date_imprint_ev":1.5})");
         const auto resized=render(session.get(),q);
         check(resized.pixels!=exposed.pixels,"the date's own size and brightness stopped working");
         std::string e;
         check(view::suspend(session.get(),e),e);
         check(view::resume(session.get(),e),e);
-        check(render(session.get(),q).pixels==resized.pixels,"decoration cache did not survive suspension exactly");
+        check(render(session.get(),q).pixels==resized.pixels,"physical print changed across suspension");
         spk_result legacy{};
         check(spk_render(session.get(),"full",&legacy)==SPK_OK,spk_last_error(engine.get()));
         spk_result_free(&legacy);
-        check(render(session.get(),q).pixels==resized.pixels,"legacy render contaminated the separate date/photograph caches");
+        check(render(session.get(),q).pixels==resized.pixels,"legacy render contaminated the physical print cache");
+        // Include scene-dependent halation in the parity check: it must see the
+        // imprint exposure, rather than only the photograph below an overlay.
+        set(session.get(),R"({"halation_active":true})");
+        const auto halo=render(session.get(),q);
+        check(spk_render(session.get(),"full",&legacy)==SPK_OK,spk_last_error(engine.get()));
+        int halo_error=0;
+        for(uint32_t y=0;y<halo.height;++y)for(uint32_t x=0;x<halo.width;++x)for(size_t c=0;c<3;++c)
+            halo_error=std::max(halo_error,std::abs(code(halo,size_t(y)*halo.width+x,c)-
+                int(legacy.rgba16[(size_t(y)*legacy.row_stride_px+x)*4+c])));
+        spk_result_free(&legacy);
+        check(halo_error<=1,"date/edge halation differs from the physical pipeline");
         q.target_space="sRGB";
         const auto display=render(session.get(),q);q.export_intent=true;
-        check(render(session.get(),q).pixels==display.pixels,"date/border preview and export do not share the same composite");
+        check(render(session.get(),q).pixels==display.pixels,"date/border preview and export use different physical prints");
         if(argc==3)for(const auto& item:std::vector<std::pair<const char*,const view::Result*>>{{"baseline",&baseline},{"grade",&graded},{"zero",&zero},{"exposure",&exposed},{"resized",&resized}}) {
             std::ofstream file(std::string(argv[2])+"-"+item.first+".rgba16",std::ios::binary);
             file.write(reinterpret_cast<const char*>(item.second->pixels.data()),item.second->pixels.size());
             std::printf("dump %s %ux%u\n",item.first,item.second->width,item.second->height);
         }
-        std::puts("decoration independence and date controls passed");return 0;
+        std::puts("physical border/date exposure, controls and surface parity passed");return 0;
     }catch(const std::exception& e){std::fprintf(stderr,"decorations: %s\n",e.what());return 1;}
 }

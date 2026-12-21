@@ -12,7 +12,7 @@ const fake = vi.hoisted(() => ({
   pauseThumbs: vi.fn(), forget: vi.fn(),
 }));
 vi.mock('./displayCache', () => ({ displayCacheKey: fake.key, readDisplayCache: fake.read, writeDisplayCache: fake.write,
-  forgetDisplayMemoryCache: fake.forget, peekDisplayCache: vi.fn(() => null) }));
+  forgetDisplayMemoryCache: fake.forget, peekDisplayCache: vi.fn(() => null), setDisplayCacheForegroundBusy: vi.fn() }));
 vi.mock('./frames', () => ({ frameImages: fake.frames, makeThumbFromPrint: async () => null, THUMB_EDGE: 320 }));
 vi.mock('./thumbs', () => ({ thumbs: { reset: vi.fn(), setPaused: fake.pauseThumbs, setPrint: vi.fn() } }));
 vi.mock('../host/client', () => ({ HostCallError: class extends Error {}, host: () => ({
@@ -20,6 +20,7 @@ vi.mock('../host/client', () => ({ HostCallError: class extends Error {}, host: 
   thumbnail: fake.thumbnail, setParams: async () => ({}),
 }) }));
 vi.mock('../platform', () => ({ platform: () => ({
+  storeRead: async () => null, storeWrite: async () => {},
   log: vi.fn(), listImages: fake.files, sidecarLoad: fake.load, sidecarSave: async () => '', setTitle: async () => {},
 }), baseName: (path: string) => path.split('/').pop()!, dirName: () => '/owned' }));
 

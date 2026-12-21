@@ -29,12 +29,17 @@ beforeEach(async () => {
 });
 
 describe('bounded recent display pictures', () => {
+  it('retains live interaction previews only in RAM and passes stable photo families to disk',async()=>{
+    await cache.writeDisplayCache(key(1),image(),{disk:false});expect(fake.invoke).not.toHaveBeenCalled();expect(cache.peekDisplayCache(key(1))).not.toBeNull();
+    await cache.writeDisplayCache(key(2),image(),{family:'owned-photo'});const frame=decodeFrame(new Uint8Array(fake.invoke.mock.calls[0]![1]));expect((frame.header as {metadata:{family:string}}).metadata.family).toBe('owned-photo');
+  });
   it('makes a completed render available synchronously before disk writing finishes', async () => {
     const disk = deferred<void>(); fake.invoke.mockReturnValue(disk.promise);
     const picture = image();
     const writing = cache.writeDisplayCache(key(1), picture);
     expect(cache.peekDisplayCache(key(1))?.data).toBe(picture.data);
     expect(await cache.readDisplayCache(key(1))).toEqual(picture);
+    await settle();
     expect(fake.invoke).toHaveBeenCalledTimes(1);
     disk.resolve(); await writing;
   });
@@ -130,6 +135,63 @@ describe('bounded recent display pictures', () => {
 });
 
 describe('bounded display writeback', () => {
+  it('defers disk framing until after the caller can publish the picture', async () => {
+    const writing = cache.writeDisplayCache(key(1), image());
+    expect(cache.peekDisplayCache(key(1))).not.toBeNull();
+    expect(fake.invoke).not.toHaveBeenCalled();
+    await settle();
+    expect(fake.invoke).toHaveBeenCalledTimes(1);
+    await writing;
+  });
+
+  it('does not queue a third disk read behind two outstanding reads', async () => {
+    const first=deferred<ArrayBuffer>(),second=deferred<ArrayBuffer>();
+    fake.invoke.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockResolvedValue(diskImage(image()));
+    const a=cache.readDisplayCache(key(1)),b=cache.readDisplayCache(key(2));
+    const c=cache.readDisplayCache(key(3));
+    expect(fake.invoke).toHaveBeenCalledTimes(2);
+    expect(await c).toBeNull();
+    first.resolve(diskImage(image(1)));second.resolve(diskImage(image(2)));
+    await Promise.all([a,b]);
+  });
+
+  it('pauses writes and background reads during foreground work but allows foreground hits', async () => {
+    cache.setDisplayCacheForegroundBusy(true);
+    const writing=cache.writeDisplayCache(key(1),image());
+    expect(await cache.readDisplayCache(key(1))).not.toBeNull();
+    expect(await cache.readDisplayCache(key(2))).toBeNull();
+    await settle();expect(fake.invoke).not.toHaveBeenCalled();
+    fake.invoke.mockResolvedValueOnce(diskImage(image(3))).mockResolvedValue(true);
+    expect((await cache.readDisplayCache(key(3),{foreground:true}))?.data[0]).toBe(3);
+    expect(fake.invoke).toHaveBeenCalledTimes(1);
+    cache.setDisplayCacheForegroundBusy(false);await settle();await writing;
+    expect(fake.invoke.mock.calls.map(([method])=>method)).toEqual(['frame_cache_read','frame_cache_write']);
+  });
+
+  it('discards an old read at a new foreground generation without refilling RAM', async () => {
+    const old=deferred<ArrayBuffer>();fake.invoke.mockReturnValueOnce(old.promise);
+    const reading=cache.readDisplayCache(key(1));
+    cache.setDisplayCacheForegroundBusy(true);
+    old.resolve(diskImage(image()));
+    expect(await reading).toBeNull();expect(cache.peekDisplayCache(key(1))).toBeNull();
+  });
+
+  it('settles a deferred write before changing the native cache configuration', async () => {
+    const first=deferred<boolean>();fake.invoke.mockReturnValueOnce(first.promise).mockResolvedValue(true);
+    const writing=cache.writeDisplayCache(key(1),image());await settle();
+    const changing=cache.configureDisplayCache(0);await settle();
+    expect(fake.invoke.mock.calls.map(([method])=>method)).toEqual(['frame_cache_write']);
+    first.resolve(true);await Promise.all([writing,changing]);
+    expect(fake.invoke.mock.calls.map(([method])=>method)).toEqual(['frame_cache_write','frame_cache_configure']);
+  });
+  it('does not let a failed relocation poison a following configuration change', async () => {
+    fake.invoke.mockRejectedValueOnce(new Error('drive unavailable')).mockResolvedValue(true);
+    const moved=cache.relocateDisplayCache('/missing'),configured=cache.configureDisplayCache(0);
+    const results=await Promise.allSettled([moved,configured]);
+    expect(results.map(r=>r.status)).toEqual(['rejected','fulfilled']);
+    expect(fake.invoke.mock.calls.map(([method])=>method)).toEqual(['frame_cache_relocate','frame_cache_configure']);
+  });
+
   it('reports disabled or unwritable disk caching only when the picture remains in RAM', async () => {
     fake.invoke.mockResolvedValue(false); // Native cache disabled or too small.
     expect(await cache.writeDisplayCache(key(1), image(), { retain: false })).toBe(false);
@@ -152,6 +214,7 @@ describe('bounded display writeback', () => {
     cache.configureDisplayMemoryCache(16);
     const first = deferred<boolean>(); fake.invoke.mockReturnValueOnce(first.promise).mockResolvedValue(true);
     const a = cache.writeDisplayCache(key(1), image(1), { retain: false });
+    await settle();
     const b = cache.writeDisplayCache(key(2), image(2));
     const c = cache.writeDisplayCache(key(3), image(3));
     expect(cache.peekDisplayCache(key(2))).toBeNull();
@@ -165,6 +228,7 @@ describe('bounded display writeback', () => {
     cache.configureDisplayMemoryCache(16);
     const first = deferred<boolean>(); fake.invoke.mockReturnValueOnce(first.promise).mockResolvedValue(true);
     const a = cache.writeDisplayCache(key(1), image(1));
+    await settle(); // The deferred writer is now active.
     const b = cache.writeDisplayCache(key(2), image(2));
     first.resolve(false);
     expect(await a).toBe(false);
@@ -174,6 +238,7 @@ describe('bounded display writeback', () => {
   it('returns false for pending and active writes invalidated by a cache clear', async () => {
     const first = deferred<boolean>(); fake.invoke.mockReturnValueOnce(first.promise).mockResolvedValue(true);
     const a = cache.writeDisplayCache(key(1), image(1));
+    await settle(); // The deferred writer is now active.
     const b = cache.writeDisplayCache(key(2), image(2));
     const clearing = cache.clearDisplayCache();
     expect(await b).toBe(false);
@@ -186,6 +251,7 @@ describe('bounded display writeback', () => {
   it('serializes writes and retains only the newest pending picture', async () => {
     const first = deferred<void>(); fake.invoke.mockReturnValueOnce(first.promise).mockResolvedValue(undefined);
     const a = cache.writeDisplayCache(key(1), image(1));
+    await settle(); // The deferred writer is now active.
     const b = cache.writeDisplayCache(key(2), image(2));
     const c = cache.writeDisplayCache(key(3), image(3));
     await b; // A displaced pending item does not leave an unresolved caller.
@@ -200,6 +266,7 @@ describe('bounded display writeback', () => {
   it('clears memory and queued work immediately, then clears disk after the active write', async () => {
     const first = deferred<void>(); fake.invoke.mockReturnValueOnce(first.promise).mockResolvedValue(undefined);
     const a = cache.writeDisplayCache(key(1), image(1));
+    await settle(); // The deferred writer is now active.
     const b = cache.writeDisplayCache(key(2), image(2));
     const clearing = cache.clearDisplayCache();
     expect(cache.peekDisplayCache(key(1))).toBeNull();
@@ -213,7 +280,9 @@ describe('bounded display writeback', () => {
   it('continues with the latest pending picture after an unwritable disk error', async () => {
     const first = deferred<void>();
     fake.invoke.mockReturnValueOnce(first.promise.then(() => { throw new Error('disk full'); })).mockResolvedValue(undefined);
-    const a = cache.writeDisplayCache(key(1), image(1)), b = cache.writeDisplayCache(key(2), image(2));
+    const a = cache.writeDisplayCache(key(1), image(1));
+    await settle();
+    const b = cache.writeDisplayCache(key(2), image(2));
     first.resolve(); await Promise.all([a, b]);
     expect(fake.invoke).toHaveBeenCalledTimes(2);
     expect(cache.peekDisplayCache(key(2))?.data[0]).toBe(2);

@@ -34,6 +34,27 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount()); div.remove(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals();
 });
+it('film exposure shows the film offset and changes compensation while retaining the frozen meter', async () => {
+  const before = structuredClone(sessionStore.getState().sidecar);
+  await act(async () => sessionStore.setState({ sidecar: { ...before,
+    params: { ...before.params, autoExposure: false, exposureBaselineEV: 1.25, exposureCompensationEV: .4 } } }));
+  const field = div.querySelector<HTMLInputElement>('[data-testid=film-exposure] input')!;
+  expect(field.value).toBe('+0.4');
+  await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })));
+  const after = sessionStore.getState().sidecar;
+  expect(after.params.exposureBaselineEV).toBe(1.25);
+  expect(after.params.exposureCompensationEV).toBeCloseTo(.4 + 1 / 3);
+  expect(after.params.autoExposure).toBe(false);
+  expect(after.adjustments).toEqual(before.adjustments);
+  expect(after.decode).toEqual(before.decode);
+});
+it('film exposure remains a usable offset while the automatic meter is pending', async () => {
+  const field = div.querySelector<HTMLInputElement>('[data-testid=film-exposure] input')!;
+  expect(field.disabled).toBe(false);
+  await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })));
+  expect(sessionStore.getState().sidecar.params).toMatchObject({ autoExposure: true, exposureBaselineEV: 0,
+    exposureCompensationEV: 1 / 3 });
+});
 it('renders usable bands, clamps typed keyboard input to a fitted value, and resets it', async () => {
   const row = div.querySelector('[data-testid=placement-highlight]')!;
   expect(row.querySelector('.usable')).not.toBeNull();
@@ -42,7 +63,9 @@ it('renders usable bands, clamps typed keyboard input to a fitted value, and res
   await act(async () => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })); });
   expect(Number(field.value)).toBeGreaterThan(3);
   expect(sessionStore.getState().sidecar.params.sceneLatitude.active).toBe(true);
-  expect(div.querySelector('[data-testid=placement-highlight-reason]')?.textContent).toContain('transition would turn too sharply');
+  const {openHelp}=await import('../../tests/help');
+  await openHelp(div.querySelector('[data-section=scenePlacement]')!);
+  expect(document.querySelector('[data-testid=placement-highlight-reason]')?.textContent).toContain('transition would turn too sharply');
   const reset = div.querySelector('[data-section=scenePlacement] .section-header button[title]')!;
   await act(async () => { reset.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
   expect(field.value).toBe('0.00');
@@ -51,7 +74,8 @@ it('keeps unsupported controls visibly disabled and exposes the RAW neutral pick
   expect((div.querySelector('[data-testid=pick-neutral]') as HTMLButtonElement).disabled).toBe(false);
   await act(async () => sessionStore.setState({ gate: { ...ALL_FEATURES, sceneLatitude: false } }));
   expect((div.querySelector('[data-testid=placement-highlight] input') as HTMLInputElement).disabled).toBe(true);
-  expect(div.querySelector('[data-section=scenePlacement]')?.textContent).toContain('not available with this engine');
+  const {openHelp}=await import('../../tests/help');
+  expect((await openHelp(div.querySelector('[data-section=scenePlacement]')!)).textContent).toContain('not available with this engine');
 });
 it('enables lens correction only for a matched profile and preserves the per-photo preference', async () => {
   const lensRow = () => div.querySelector('[data-testid=lens-correction]')!;

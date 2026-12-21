@@ -20,7 +20,7 @@ vi.mock('../host/client', () => ({ HostCallError: class extends Error {}, host: 
 vi.mock('../platform', () => ({ platform: () => ({ log: vi.fn(), sidecarLoad: fake.load, sidecarSave: fake.save, setTitle: async () => {} }),
   baseName: (p: string) => p.split('/').pop()!, dirName: (p: string) => p.slice(0, p.lastIndexOf('/')) }));
 vi.mock('./displayCache', () => ({ displayCacheKey: fake.key, readDisplayCache: async () => null,
-  writeDisplayCache: async () => true, forgetDisplayMemoryCache: vi.fn(), peekDisplayCache: () => null }));
+  writeDisplayCache: async () => true, forgetDisplayMemoryCache: vi.fn(), peekDisplayCache: () => null, setDisplayCacheForegroundBusy: vi.fn() }));
 vi.mock('./frames', () => ({ frameImages: { print: null, original: null }, THUMB_EDGE: 320, makeThumbFromPrint: fake.thumb }));
 vi.mock('./thumbs', () => ({ thumbs: { invalidate: fake.invalidate, setPrint: fake.thumbnail, setPaused: vi.fn() } }));
 let session: typeof SessionModule, frames: typeof FramesModule;

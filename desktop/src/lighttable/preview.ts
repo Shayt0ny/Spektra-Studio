@@ -5,6 +5,7 @@ import type { FileEntry } from '../platform';
 import { reviewKey } from './review';
 import type { reviewLoader } from './loader';
 import type { ReviewImagePool, ReviewImage } from './images';
+import { useSession } from '../state/session';
 export interface Images { pool: ReviewImagePool; loader: ReturnType<typeof reviewLoader> }
 export function useViewport() {
   const ref = useRef<HTMLDivElement>(null);
@@ -23,7 +24,8 @@ export function useViewport() {
   return { ref, size };
 }
 export function useImage(file: FileEntry | null, edge: number, developed: boolean, images: Images, priority = 0) {
-  const key = file ? `${reviewKey(file)}:${edge}:${developed ? images.loader.version : 'camera'}` : '';
+  const readOnly = useSession(s => s.batchExporting);
+  const key = file ? `${reviewKey(file)}:${edge}:${developed ? images.loader.version : 'camera'}${readOnly ? ':cached-only' : ''}` : '';
   const [result, set] = useState<{ key: string; image?: ReviewImage; error?: string } | null>(null);
   useEffect(() => {
     if (!file) return;
@@ -34,8 +36,12 @@ export function useImage(file: FileEntry | null, edge: number, developed: boolea
         release = lease.release; set({ key, image: lease.image });
       }).catch((error: unknown) => { if (!abort.signal.aborted) set({ key, error: String(error) }); });
     return () => { abort.abort(); release?.(); };
-    // Source identity and the frozen recipe are already in key.
+    // Source identity and the frozen recipe are in key. The next effect
+    // updates priority without releasing and re-acquiring the image.
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, images]);
+  useEffect(() => {
+    if (key) images.pool.promote(key, priority);
   }, [key, images, priority]);
   return result?.key === key ? result : null;
 }

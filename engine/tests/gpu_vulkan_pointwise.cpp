@@ -183,7 +183,8 @@ bool check_bw(Gpu* gpu, std::string& error) {
                 xyz[3 * i] = 0.75f * y; xyz[3 * i + 1] = y; xyz[3 * i + 2] = 1.25f * y;
                 if (i >= count) continue;
                 const double corrected = std::clamp(double(parameters[0]) * y + parameters[1], 0.0, 1.0);
-                const double scale = corrected / (double(y) + double(1e-10f));
+                const double epsilon=std::string(gpu->working_precision())=="float64"?1e-10:double(1e-10f);
+                const double scale = corrected / (double(y) + epsilon);
                 for (uint32_t ch = 0; ch < 3; ++ch) expected[3 * i + ch] = double(xyz[3 * i + ch]) * scale;
             }
             auto input = gpu->upload(xyz.data(), xyz.size() * sizeof(float), error);

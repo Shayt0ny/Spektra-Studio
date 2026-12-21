@@ -32,13 +32,13 @@ impl Workspace {
     }
     pub fn load(&self,store:&SidecarStore,image:&Path)->Result<Option<Value>,String>{
         let _versions=self.versions.lock().map_err(|e|e.to_string())?;
-        let mut value=store.load(image);let revision=revision(&value);
+        let mut value=store.load(image)?;let revision=revision(&value);
         if let Some(v)=value.as_mut(){v["_spkRevision"]=json!({"key":store.path_for(image),"base":revision});}
         Ok(value)
     }
     pub fn save(&self,store:&SidecarStore,image:&Path,value:&Value)->Result<PathBuf,String>{
         let mut versions=self.versions.lock().map_err(|e|e.to_string())?;
-        let key=store.path_for(image);let disk=revision(&store.load(image));
+        let key=store.path_for(image);let disk=revision(&store.load(image)?);
         // The token travels with the edit snapshot (Sidecar.raw). Loading a
         // newer version in another UI task must never rebase an older edit.
         if let Some(token)=value.get("_spkRevision"){
@@ -53,7 +53,7 @@ impl Workspace {
             return Err("EXTERNAL_EDIT_CONFLICT: This photo was edited by another process. Your unsaved edits are preserved; reload the photo to use the saved external edits.".into())
         }
         let mut clean=value.clone();if let Some(o)=clean.as_object_mut(){o.remove("_spkRevision");}
-        let path=store.save(image,&clean)?;versions.insert(chain,revision(&store.load(image)));Ok(path)
+        let path=store.save(image,&clean)?;versions.insert(chain,revision(&store.load(image)?));Ok(path)
     }
 }
 fn revision(value:&Option<Value>)->String{
@@ -72,6 +72,36 @@ fn revision(value:&Option<Value>)->String{
         assert!(w.enter().is_err());assert!(w.begin().is_err());drop(cli);drop(w.enter().unwrap());
         let _=std::fs::remove_dir_all(root);
     }
+    #[test]
+    fn unreadable_sidecars_block_writes_even_with_neighbour_fallback() {
+        let root = std::env::temp_dir().join(format!("spk-invalid-sidecar-{}",std::process::id()));
+        let store = SidecarStore { dir: root.join("Sidecars") };
+        std::fs::create_dir_all(&store.dir).unwrap();
+        let image = root.join("image.png");
+        std::fs::write(&image, b"fixture").unwrap();
+        let target = store.path_for(&image);
+        let neighbour = image.with_extension("spektra.json");
+        let w = Workspace::new(root.clone());
+        for invalid in [json!({"geometry":[]}), json!([]), json!(null)] {
+            assert!(w.save(&store, &image, &invalid).is_err());
+            assert!(!target.exists());
+        }
+        std::fs::write(&neighbour, b"{}").unwrap();
+        for damaged in ["{", "null", "[]", r#"{"params":[]}"#, r#"{"decode":false}"#] {
+            std::fs::write(&target, damaged).unwrap();
+            assert!(w.load(&store, &image).is_err(), "accepted {damaged}");
+            assert!(w.save(&store, &image, &json!({"new":true})).is_err());
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), damaged);
+            assert!(neighbour.exists());
+        }
+        std::fs::remove_file(&target).unwrap();
+        std::fs::write(&neighbour, b"{").unwrap();
+        assert!(w.save(&store, &image, &json!({})).is_err());
+        assert!(!target.exists());
+        std::fs::create_dir(&target).unwrap();
+        assert!(w.load(&store, &image).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test] fn external_sidecar_edits_are_not_overwritten(){
         let root=std::env::temp_dir().join(format!("spk-conflict-{}",std::process::id()));std::fs::create_dir_all(&root).unwrap();
         let image=root.join("source.png");std::fs::write(&image,b"fixture").unwrap();
@@ -83,10 +113,10 @@ fn revision(value:&Option<Value>)->String{
         let mut fresh=w.load(&store,&image).unwrap().unwrap(); // background read cannot rebase the old edit
         snapshot["edit"]=json!(3);
         assert!(w.save(&store,&image,&snapshot).unwrap_err().starts_with("EXTERNAL_EDIT_CONFLICT"));
-        assert_eq!(store.load(&image).unwrap()["edit"],2);
+        assert_eq!(store.load(&image).unwrap().unwrap()["edit"],2);
         fresh["edit"]=json!(4);w.save(&store,&image,&fresh).unwrap();
         fresh["edit"]=json!(5);w.save(&store,&image,&fresh).unwrap();
-        let final_value=store.load(&image).unwrap();assert_eq!(final_value["edit"],5);assert!(final_value.get("_spkRevision").is_none());
+        let final_value=store.load(&image).unwrap().unwrap();assert_eq!(final_value["edit"],5);assert!(final_value.get("_spkRevision").is_none());
         let _=std::fs::remove_dir_all(root);
     }
 }

@@ -68,3 +68,21 @@ it('distinguishes cache skips from failures and hides cancellation without claim
   await act(async () => queue.cancel());
   expect(div.textContent).toBe('');
 });
+
+it('dismisses success but leaves a later failure visible', async () => {
+  vi.useFakeTimers();
+  const queue = new PreviewQueue(async job => { if (job.path === 'bad') throw new Error('unreadable'); });
+  queues.push(queue);
+  try {
+    await act(async () => {
+      root.render(<PreviewBuildStatus queue={queue} />);
+      queue.replace([{path:'ok', key:'ok:1'}]);
+    });
+    expect(div.textContent).toContain('Prepared 1/1');
+    await act(async () => vi.advanceTimersByTimeAsync(4600));
+    expect(div.textContent).toBe('');
+    await act(async () => queue.replace([{path:'bad',key:'bad:1'}]));
+    await act(async () => vi.advanceTimersByTimeAsync(4600));
+    expect(div.textContent).toContain('1 could not be generated');
+  } finally { vi.useRealTimers(); }
+});

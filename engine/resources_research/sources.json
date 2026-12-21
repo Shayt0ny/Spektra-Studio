@@ -1,0 +1,67 @@
+{
+  "doublex": {
+    "url": "https://www.kodak.com/content/products-brochures/Film/DOUBLEX-Technical-Data-EN.pdf",
+    "conditions": "H-1-5222, March 2022, pp.2-3; D-96 21 C, 6.5 min gamma .66",
+    "sha256": "5ac74c3084d36170b0eaaa85606df3c7a866406155fbc0c43dd5b3c7b2e0e839",
+    "bytes": 489929,
+    "reviewed": "2026-11-03",
+    "source_type": "manufacturer technical sheet; Polaroid is an archive mirror"
+  },
+  "phoenix": {
+    "url": "https://www.harmanphoto.co.uk/amfile/file/download/file/1963/product/2143/",
+    "conditions": "September 2024 first-generation Phoenix 200, pp.2-3; C-41",
+    "sha256": "a1db5ae7e36558f56279b9fcdcda35b0d0aff94edb6b2553e659950acab666eb",
+    "bytes": 138931,
+    "reviewed": "2026-11-03",
+    "source_type": "manufacturer technical sheet; Polaroid is an archive mirror"
+  },
+  "maxima": {
+    "url": "https://asset.fujifilm.com/www/co/files/2020-02/3c52ca90ea2aa254be14e75e06544dfd/Fujicolor_Crystal_Archive_Professional_Paper_Maxima_0419.pdf",
+    "conditions": "AF3-0252E2, April 2019, pp.3-4; spectral curves and printer-specific density targets",
+    "sha256": "c5009a710e95baf9a5460a731c9875d1e748f366d41da365d7d61b30b657dc44",
+    "bytes": 666844,
+    "reviewed": "2026-11-03",
+    "source_type": "manufacturer technical sheet; Polaroid is an archive mirror"
+  },
+  "instax": {
+    "url": "https://asset.fujifilm.com/www/ph/files/2020-12/5cc03b7f067001e7045d7c6d0f3070df/instax_mini_datasheet.pdf",
+    "conditions": "Historical instax mini data sheet, p.3; 5500 K, 1/100 s, 25 C, read at 24 h",
+    "sha256": "c1d4963f6e1b6c58449092754742048ec0fb55930f138ad5e892ebc0fc2c8923",
+    "bytes": 130024,
+    "reviewed": "2026-11-03",
+    "source_type": "manufacturer technical sheet; Polaroid is an archive mirror"
+  },
+  "polaroid": {
+    "url": "https://125px.com/docs/film/polaroid/600plfds.pdf",
+    "conditions": "Polaroid Corporation T-600 Film Family, pre-2008, pp.2/4; 21 C, approximately 3 min; archive mirror",
+    "sha256": "4304ddef5f29754e420b78bcf610c8f7b9e241c8d0ae729c047646d50417cb43",
+    "bytes": 523042,
+    "reviewed": "2026-11-03",
+    "source_type": "manufacturer technical sheet; Polaroid is an archive mirror"
+  },
+  "ortho80": {
+    "url": "https://www.ilfordphoto.com/amfile/file/download/file/1948/product/1650/",
+    "conditions": "October 2019 pp.1/3; ID-11 stock 20 C 8 min, G .62; original PDF archived by 125px",
+    "sha256": "df38863e355e4cd70beef162284951cf270643855a344f9afc3a5985e301ff8d",
+    "bytes": 381818,
+    "reviewed": "2026-11-03",
+    "source_type": "manufacturer technical sheet, original Ortho PDF via 125px archive",
+    "archive_url": "https://125px.com/docs/film/ilford/Ortho-Plus_201910.pdf"
+  },
+  "velvia50": {
+    "url": "https://asset.fujifilm.com/www/us/files/2020-03/742f83fe2440fce58fbcc08f7370a7e6/AF3-0221E2Velvia50PIB.pdf",
+    "conditions": "AF3-0221E2, March 2007 p.8; daylight, E-6/CR-56, Status A",
+    "sha256": "bebfb4305fd3edc5e3505a9a0f4a0a1078da1db7672aacb4aa1bac1de3d64cfd",
+    "bytes": 524708,
+    "reviewed": "2026-11-03",
+    "source_type": "manufacturer technical sheet, original Ortho PDF via 125px archive"
+  },
+  "delta3200": {
+    "url": "https://ilford.co.jp/photo/wp-content/uploads/2023/02/TDS_DELTA3200.pdf",
+    "conditions": "November 2018 pp.1/5; DD-X 1+4 20 C plotted 9 min curve, not EI-3200 9.5 min",
+    "sha256": "cd563efaf9183df01c0a37bc5eab768771bec9f2c14eb3aee00daa8bc51bc7c7",
+    "bytes": 667274,
+    "reviewed": "2026-11-03",
+    "source_type": "manufacturer technical sheet, original Ortho PDF via 125px archive"
+  }
+}

@@ -8,7 +8,13 @@ static spk::Json json(const char* text){spk::Json value;std::string e;check(spk:
 int main(){try{
  FloatImage image;image.width=3;image.height=1;image.raw_metadata.emplace();image.rgb={-.02f,.18f,4.f,.1f,.2f,.3f,0.f,0.f,0.f};
  const auto original=image.rgb;RawTone(json("{} ")).apply(image);check(image.rgb==original,"neutral RAW tone moved pixels");
+ FloatImage ramp;ramp.width=2049;ramp.height=1;ramp.raw_metadata.emplace();ramp.rgb.resize(ramp.width*3);
+ for(size_t i=0;i<ramp.width;i++)for(size_t c=0;c<3;c++)ramp.rgb[3*i+c]=float(.18*std::exp2(-12.+20.*i/(ramp.width-1)));
+ auto steps=ramp.rgb;RawTone(json("{\"contrast\":-100,\"shadows\":100,\"highlights\":-100,\"whites\":-100,\"blacks\":100}")).apply(ramp);
+ for(size_t i=1;i<ramp.width;i++)check(ramp.rgb[3*i]>=ramp.rgb[3*(i-1)],"combined RAW controls invert a radiance ramp");
  RawTone(json("{\"exposure\":1}")).apply(image);for(size_t i=0;i<original.size();i++)check(image.rgb[i]==original[i]*2,"RAW exposure is not linear gain or clipped headroom");
+ RawColor desaturate(json("{\"saturation\":-100}"));const auto neutral=desaturate.apply({.1,.2,.3});check(std::abs(neutral[0]-neutral[1])<1e-9&&std::abs(neutral[1]-neutral[2])<1e-9,"RAW saturation did not remove chroma");
+ RawColor vibrance(json("{\"vibrance\":100}"));const auto vibgrey=vibrance.apply({4,4,4});check(std::abs(vibgrey[0]-4)<1e-10&&vibgrey[0]==vibgrey[1]&&vibgrey[1]==vibgrey[2],"RAW vibrance moved HDR grey");
  image.rgb=original;RawTone(json("{\"curves\":{\"rgb\":{\"points\":[[0,0],[0.5,0.7],[1,1]]}}}")).apply(image);check(image.rgb[1]>.18f&&image.rgb[2]>1,"RAW curve did not precede film or clipped HDR");
  bool failed=false;try{RawTone bad(json("{\"exposure\":99}"));}catch(...){failed=true;}check(failed,"out-of-range RAW controls were accepted");
  image.rgb=original;RawTone(json("{\"colorBalance\":{\"master\":{\"hue\":90}},\"hsl\":{\"red\":{\"hue\":0,\"saturation\":0}}}")).apply(image);check(image.rgb==original,"zero colour strengths moved pixels");

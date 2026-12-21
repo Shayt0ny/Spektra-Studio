@@ -17,6 +17,50 @@
    ]
   },
   {
+   "id": "fujifilm_200",
+   "name": "Fujifilm 200",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "fujifilm_crystal_archive_typeii",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_400",
+   "name": "Fujifilm 400",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "fujifilm_crystal_archive_typeii",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_64t_type_ii",
+   "name": "Fujifilm 64T Type II",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_astia_100f",
+   "name": "Fujifilm Astia 100F",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
    "id": "fujifilm_c200",
    "name": "Fujifilm C200",
    "stage": "filming",
@@ -42,6 +86,96 @@
    "cover": null
   },
   {
+   "id": "fujifilm_eterna_250",
+   "name": "Fujifilm Eterna 250",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_eterna_250d",
+   "name": "Fujifilm Eterna 250D",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_eterna_400",
+   "name": "Fujifilm Eterna 400",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_eterna_500",
+   "name": "Fujifilm Eterna 500",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_eterna_vivid_160",
+   "name": "Fujifilm Eterna Vivid 160",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_f_64d",
+   "name": "Fujifilm F-64D",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_neopan_1600",
+   "name": "Fujifilm Neopan 1600 Professional",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "ilford_multigrade_iv_rc",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null,
+   "monochrome": true
+  },
+  {
+   "id": "fujifilm_neopan_400",
+   "name": "Fujifilm Neopan 400 Professional",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "ilford_multigrade_iv_rc",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null,
+   "monochrome": true
+  },
+  {
    "id": "fujifilm_neopan_acros_100_ii",
    "name": "Fujifilm Neopan 100 Acros II",
    "stage": "filming",
@@ -56,6 +190,72 @@
     "135",
     "120"
    ]
+  },
+  {
+   "id": "fujifilm_nexia_400",
+   "name": "Fujifilm Nexia 400",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "fujifilm_crystal_archive_typeii",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_nexia_800",
+   "name": "Fujifilm Nexia 800",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "fujifilm_crystal_archive_typeii",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_nexia_a200",
+   "name": "Fujifilm Nexia A200",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "fujifilm_crystal_archive_typeii",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_npl_160",
+   "name": "Fujifilm NPL 160",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "fujifilm_crystal_archive_typeii",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_pro_160c",
+   "name": "Fujifilm Pro 160C",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "fujifilm_crystal_archive_typeii",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_pro_160s",
+   "name": "Fujifilm Pro 160S",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "fujifilm_crystal_archive_typeii",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
   },
   {
    "id": "fujifilm_pro_400h",
@@ -73,6 +273,17 @@
    ]
   },
   {
+   "id": "fujifilm_pro_800z",
+   "name": "Fujifilm Pro 800Z",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "fujifilm_crystal_archive_typeii",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
    "id": "fujifilm_provia_100f",
    "name": "Fujifilm Provia 100F",
    "stage": "filming",
@@ -81,11 +292,132 @@
    "targetPrint": null,
    "hasPreviewLUT": false,
    "pairedFilm": null,
-   "cover": "fujifilm_provia_100f.jpg",
+   "cover": null,
    "formats": [
     "135",
     "120"
    ]
+  },
+  {
+   "id": "fujifilm_provia_400f",
+   "name": "Fujifilm Provia 400F",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_reala_500d",
+   "name": "Fujifilm Reala 500D",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_sensia_100",
+   "name": "Fujifilm Sensia 100",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_sensia_200",
+   "name": "Fujifilm Sensia 200",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_sensia_400",
+   "name": "Fujifilm Sensia 400",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_superia_100",
+   "name": "Fujifilm Superia 100",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "fujifilm_crystal_archive_typeii",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_superia_1600",
+   "name": "Fujifilm Superia 1600",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "fujifilm_crystal_archive_typeii",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_superia_200",
+   "name": "Fujifilm Superia 200",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "fujifilm_crystal_archive_typeii",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_superia_reala",
+   "name": "Fujifilm Superia Reala",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "fujifilm_crystal_archive_typeii",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_superia_xtra_800",
+   "name": "Fujifilm Superia X-TRA 800",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "fujifilm_crystal_archive_typeii",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_true_definition_400",
+   "name": "Fujifilm True Definition 400",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "fujifilm_crystal_archive_typeii",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
   },
   {
    "id": "fujifilm_velvia_100",
@@ -96,11 +428,33 @@
    "targetPrint": null,
    "hasPreviewLUT": false,
    "pairedFilm": null,
-   "cover": "fujifilm_velvia_100.jpg",
+   "cover": null,
    "formats": [
     "135",
     "120"
    ]
+  },
+  {
+   "id": "fujifilm_velvia_100f",
+   "name": "Fujifilm Velvia 100F",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "fujifilm_velvia_50",
+   "name": "Fujifilm Velvia 50",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
   },
   {
    "id": "fujifilm_xtra_400",
@@ -111,11 +465,59 @@
    "targetPrint": "fujifilm_crystal_archive_typeii",
    "hasPreviewLUT": false,
    "pairedFilm": null,
-   "cover": "fujifilm_xtra_400.jpg",
+   "cover": null,
    "formats": [
     "135",
     "120"
    ]
+  },
+  {
+   "id": "ilford_delta_100",
+   "name": "Ilford Delta 100",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "ilford_multigrade_iv_rc",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null,
+   "monochrome": true
+  },
+  {
+   "id": "ilford_delta_3200",
+   "name": "Ilford Delta 3200",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "ilford_multigrade_iv_rc",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null,
+   "monochrome": true
+  },
+  {
+   "id": "ilford_delta_400",
+   "name": "Ilford Delta 400",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "ilford_multigrade_iv_rc",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null,
+   "monochrome": true
+  },
+  {
+   "id": "ilford_fp4_plus_125",
+   "name": "Ilford FP4 Plus 125",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "ilford_multigrade_iv_rc",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null,
+   "monochrome": true
   },
   {
    "id": "ilford_hp5_plus_400",
@@ -146,6 +548,54 @@
    "monochrome": true
   },
   {
+   "id": "ilford_ortho_plus_80",
+   "name": "Ilford Ortho Plus 80",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "ilford_multigrade_iv_rc",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null,
+   "monochrome": true
+  },
+  {
+   "id": "ilford_pan_f_plus_50",
+   "name": "Ilford Pan F Plus 50",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "ilford_multigrade_iv_rc",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null,
+   "monochrome": true
+  },
+  {
+   "id": "ilford_sfx_200",
+   "name": "Ilford SFX 200",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "ilford_multigrade_iv_rc",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null,
+   "monochrome": true
+  },
+  {
+   "id": "ilford_xp2_super_400",
+   "name": "Ilford XP2 Super 400",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "ilford_multigrade_iv_rc",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null,
+   "monochrome": true
+  },
+  {
    "id": "kodak_2383",
    "name": "Kodak Vision 2383",
    "stage": "printing",
@@ -168,6 +618,18 @@
    "cover": null
   },
   {
+   "id": "kodak_double_x_5222",
+   "name": "Kodak Double-X 5222",
+   "stage": "filming",
+   "use": "cine",
+   "type": "negative",
+   "targetPrint": "ilford_multigrade_iv_rc",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null,
+   "monochrome": true
+  },
+  {
    "id": "kodak_ektachrome_100",
    "name": "Kodak Ektachrome 100",
    "stage": "filming",
@@ -176,13 +638,145 @@
    "targetPrint": null,
    "hasPreviewLUT": false,
    "pairedFilm": null,
-   "cover": "kodak_ektachrome_100.jpg",
+   "cover": null,
    "formats": [
     "135",
     "120",
     "16mm",
     "super8"
    ]
+  },
+  {
+   "id": "kodak_ektachrome_100_plus",
+   "name": "Kodak Ektachrome 100 Plus",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_ektachrome_100d_7294",
+   "name": "Kodak Ektachrome 100D 7294",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_ektachrome_160t",
+   "name": "Kodak Ektachrome 160T",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_ektachrome_320t",
+   "name": "Kodak Ektachrome 320T",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_ektachrome_400x",
+   "name": "Kodak Ektachrome 400X",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_ektachrome_64",
+   "name": "Kodak Ektachrome 64",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_ektachrome_64t",
+   "name": "Kodak Ektachrome 64T",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_ektachrome_e100_2",
+   "name": "Kodak Ektachrome E100 (E-4000)",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_ektachrome_e100g",
+   "name": "Kodak Ektachrome E100G",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_ektachrome_e100vs",
+   "name": "Kodak Ektachrome E100VS",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_ektachrome_e200",
+   "name": "Kodak Ektachrome E200",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_ektachrome_p1600",
+   "name": "Kodak Ektachrome P1600",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
   },
   {
    "id": "kodak_ektacolor_edge",
@@ -193,6 +787,28 @@
    "targetPrint": null,
    "hasPreviewLUT": true,
    "pairedFilm": "kodak_portra_400",
+   "cover": null
+  },
+  {
+   "id": "kodak_ektapress_pj100",
+   "name": "Kodak Ektapress PJ100",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_ektapress_pj800",
+   "name": "Kodak Ektapress PJ800",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
    "cover": null
   },
   {
@@ -209,6 +825,39 @@
     "135",
     "120"
    ]
+  },
+  {
+   "id": "kodak_elite_chrome_200",
+   "name": "Kodak Elite Chrome 200",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_elite_chrome_400",
+   "name": "Kodak Elite Chrome 400",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_elite_chrome_extra_color_100",
+   "name": "Kodak Elite Chrome Extra Color 100",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
   },
   {
    "id": "kodak_endura_premier",
@@ -230,11 +879,55 @@
    "targetPrint": "kodak_portra_endura",
    "hasPreviewLUT": false,
    "pairedFilm": null,
-   "cover": "kodak_gold_200.jpg",
+   "cover": null,
    "formats": [
     "135",
     "120"
    ]
+  },
+  {
+   "id": "kodak_high_definition_200",
+   "name": "Kodak High Definition 200",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_high_definition_400",
+   "name": "Kodak High Definition 400",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_kodachrome_200",
+   "name": "Kodak Kodachrome 200",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_kodachrome_25",
+   "name": "Kodak Kodachrome 25",
+   "stage": "filming",
+   "use": "still",
+   "type": "positive",
+   "targetPrint": null,
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
   },
   {
    "id": "kodak_kodachrome_64",
@@ -252,6 +945,29 @@
    ]
   },
   {
+   "id": "kodak_plus_x_125",
+   "name": "Kodak Plus-X 125",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "ilford_multigrade_iv_rc",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null,
+   "monochrome": true
+  },
+  {
+   "id": "kodak_portra_100t",
+   "name": "Kodak Portra 100T",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
    "id": "kodak_portra_160",
    "name": "Kodak Portra 160",
    "stage": "filming",
@@ -260,11 +976,33 @@
    "targetPrint": "kodak_portra_endura",
    "hasPreviewLUT": false,
    "pairedFilm": null,
-   "cover": "kodak_portra_160.jpg",
+   "cover": null,
    "formats": [
     "135",
     "120"
    ]
+  },
+  {
+   "id": "kodak_portra_160nc",
+   "name": "Kodak Portra 160NC",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_portra_160vc",
+   "name": "Kodak Portra 160VC",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
   },
   {
    "id": "kodak_portra_400",
@@ -275,11 +1013,33 @@
    "targetPrint": "kodak_portra_endura",
    "hasPreviewLUT": false,
    "pairedFilm": null,
-   "cover": "kodak_portra_400.jpg",
+   "cover": null,
    "formats": [
     "135",
     "120"
    ]
+  },
+  {
+   "id": "kodak_portra_400nc",
+   "name": "Kodak Portra 400NC",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_portra_400vc",
+   "name": "Kodak Portra 400VC",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
   },
   {
    "id": "kodak_portra_800",
@@ -290,7 +1050,7 @@
    "targetPrint": "kodak_portra_endura",
    "hasPreviewLUT": false,
    "pairedFilm": null,
-   "cover": "kodak_portra_800.jpg",
+   "cover": null,
    "formats": [
     "135",
     "120"
@@ -305,7 +1065,7 @@
    "targetPrint": "kodak_portra_endura",
    "hasPreviewLUT": false,
    "pairedFilm": null,
-   "cover": "kodak_portra_800_push1.jpg",
+   "cover": null,
    "formats": [
     "135",
     "120"
@@ -320,7 +1080,7 @@
    "targetPrint": "kodak_portra_endura",
    "hasPreviewLUT": false,
    "pairedFilm": null,
-   "cover": "kodak_portra_800_push2.jpg",
+   "cover": null,
    "formats": [
     "135",
     "120"
@@ -335,6 +1095,127 @@
    "targetPrint": null,
    "hasPreviewLUT": true,
    "pairedFilm": "kodak_portra_400",
+   "cover": null
+  },
+  {
+   "id": "kodak_pro_100",
+   "name": "Kodak Pro 100",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_pro_400mc",
+   "name": "Kodak Pro 400 MC",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_pro_image_100",
+   "name": "Kodak Pro Image 100",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_profoto_100",
+   "name": "Kodak Profoto 100",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_royal_gold_100",
+   "name": "Kodak Royal Gold 100",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_royal_gold_200",
+   "name": "Kodak Royal Gold 200",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_royal_gold_400",
+   "name": "Kodak Royal Gold 400",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_royal_supra_200",
+   "name": "Kodak Royal Supra 200",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_royal_supra_400",
+   "name": "Kodak Royal Supra 400",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_supra_200",
+   "name": "Kodak Supra 200",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_supra_400",
+   "name": "Kodak Supra 400",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
    "cover": null
   },
   {
@@ -365,6 +1246,30 @@
    ]
   },
   {
+   "id": "kodak_tmax_400",
+   "name": "Kodak T-Max 400",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "ilford_multigrade_iv_rc",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null,
+   "monochrome": true
+  },
+  {
+   "id": "kodak_tmax_p3200",
+   "name": "Kodak T-Max P3200",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "ilford_multigrade_iv_rc",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null,
+   "monochrome": true
+  },
+  {
    "id": "kodak_tri_x_400",
    "name": "Kodak Tri-X 400",
    "stage": "filming",
@@ -379,6 +1284,28 @@
     "135",
     "120"
    ]
+  },
+  {
+   "id": "kodak_ultra_color_100uc",
+   "name": "Kodak Ultra Color 100UC",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_ultra_color_400uc",
+   "name": "Kodak Ultra Color 400UC",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
   },
   {
    "id": "kodak_ultra_endura",
@@ -400,10 +1327,21 @@
    "targetPrint": "kodak_portra_endura",
    "hasPreviewLUT": false,
    "pairedFilm": null,
-   "cover": "kodak_ultramax_400.jpg",
+   "cover": null,
    "formats": [
     "135"
    ]
+  },
+  {
+   "id": "kodak_vericolor_iii",
+   "name": "Kodak Vericolor III",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_portra_endura",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
   },
   {
    "id": "kodak_verita_200d",
@@ -419,6 +1357,72 @@
     "16mm",
     "35mm_motion"
    ]
+  },
+  {
+   "id": "kodak_vision2_100t",
+   "name": "Kodak Vision2 100T",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_vision2_200t",
+   "name": "Kodak Vision2 200T",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_vision2_250d",
+   "name": "Kodak Vision2 250D",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_vision2_500t",
+   "name": "Kodak Vision2 500T",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_vision2_50d",
+   "name": "Kodak Vision2 50D",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_vision2_expression_500t",
+   "name": "Kodak Vision2 Expression 500T",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
   },
   {
    "id": "kodak_vision3_200t",
@@ -482,6 +1486,72 @@
     "super8",
     "35mm_motion"
    ]
+  },
+  {
+   "id": "kodak_vision_200t",
+   "name": "Kodak Vision 200T",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_vision_250d",
+   "name": "Kodak Vision 250D",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_vision_320t",
+   "name": "Kodak Vision 320T",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_vision_500t",
+   "name": "Kodak Vision 500T",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_vision_500t_5263",
+   "name": "Kodak Vision 500T (5263)",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
+  },
+  {
+   "id": "kodak_vision_800t",
+   "name": "Kodak Vision 800T",
+   "stage": "filming",
+   "use": "still",
+   "type": "negative",
+   "targetPrint": "kodak_2383",
+   "hasPreviewLUT": false,
+   "pairedFilm": null,
+   "cover": null
   }
  ]
 }

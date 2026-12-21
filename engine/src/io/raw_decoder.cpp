@@ -2,6 +2,7 @@
 #include "raw_headroom.hpp"
 #include "camera_libraw.hpp"
 #include "raw_active_area.hpp"
+#include "raw_calibration.hpp"
 
 #include <libraw/libraw.h>
 
@@ -174,9 +175,7 @@ bool capture_source_metadata(const LibRaw& raw, RawMetadata& metadata,
         sizes.pixel_aspect};
     metadata.raw_flip = sizes.flip;
     metadata.colour_channels = data.idata.colors;
-    for (unsigned row = 0; row < 3; ++row)
-        for (unsigned col = 0; col < 3; ++col)
-            metadata.camera_from_xyz[row * 3 + col] = color.cam_xyz[row][col];
+    metadata.wb_calibration = white_balance_calibration(data.idata, color);
     metadata.as_shot_wb_applied = color.as_shot_wb_applied != 0;
     metadata.black = color.black;
     metadata.white_level = color.maximum;

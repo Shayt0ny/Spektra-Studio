@@ -24,12 +24,14 @@ class Blur {
 public:
     Blur(gpu::Gpu* gpu) : gpu_(gpu) {}
 
+    struct Mix { const Image* x = nullptr; double a[3] = {0,0,0}, b[3] = {1,1,1}; };
+
     // Per-channel Gaussian. With `acc` and `weight`, returns
     // `acc + weight * G(img)` with the multiply-add fused into the last pass
     // -- which is what keeps a three-component exponential PSF at three blurs
     // instead of three blurs plus three full-frame adds.
     bool gaussian(const Image& img, const double sigma[3], Image& out, std::string& error,
-                  double truncate = 3.0, const Image* acc = nullptr, const double* weight = nullptr);
+                  double truncate = 3.0, const Image* acc = nullptr, const double* weight = nullptr, const Mix* mix = nullptr);
 
     // Same arithmetic as gaussian, but the caller may transfer its input with
     // std::move. FIR can release that input between its two passes, allowing
@@ -74,7 +76,7 @@ public:
         double sigma[3];
     };
     bool mixture(const Image& img, const std::vector<Component>& components, Image& out,
-                 std::string& error, double truncate = 3.0);
+                 std::string& error, double truncate = 3.0, const Mix* mix = nullptr);
 
     // --- the class of a sigma, and what it costs a strip boundary -----------
     //

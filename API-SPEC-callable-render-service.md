@@ -1,5 +1,67 @@
 # API Spec — Callable Render Service (implementation reference)
 
+Windows RAW interaction extension (subsequent source work, 2026-11-03):
+`hello.raw_tone_preview:true` and the same `view_options` token negotiate
+`redecode.preview_long_edge` (0/omitted = canonical; integer 256..4096 =
+temporary preview) and `render_source.canonical` (boolean, default false).
+Native reply dimensions remain the original photograph's; temporary-source
+dimensions and `temporary_preview` are explicit. The host uses a single
+bounded immutable base-decode cache, before camera profile/RAW tone, keyed by
+source identity and all underlying decoder/WB/lens settings. Full output,
+non-live rendering and source-sensitive operations restore canonical full
+processing, independent of UI idle work. A temporary source keeps native
+spatial scales and cannot masquerade as full engine input. Additive cache/
+decode diagnostics are in `timings_ms` and `memory_report.raw_decode_cache`;
+`memory_report.release_raw_cache:true` releases only this derived cache.
+This does not alter material profiles, RAW tone equations, saved settings or
+the public C ABI. Detailed host wire: desktop/HOST-PROTOCOL.md, “RAW source
+reuse and temporary previews”.
+
+Windows material studies (2026-11-03): separate `research_` profile IDs carry
+provisional data and explicit limitations, not a new grain model. A profile with
+`support: integral_reflection` uses the integrated receiving layer: initialization
+forces `scan_film: true` and `digital_intermediate: false`. Incompatible live
+updates (a second print/DI, active overscan or date imprint) are rejected before
+mutation. Stock changes are digested against the new profile. Existing stock
+semantics and field names remain unchanged. See WINDOWS_MATERIAL_STUDIES.md.
+
+Windows instant output extension (source work, 2026-11-03): optional
+`render_view.instant_paper: false` returns the photo alone for editing;
+default views and all file/proof exports apply the physical-output stage.
+`adjustments.instantNotes` carries bounded millimetre vector strokes per
+mini/T-600 format. `adjustments.instantFraming` carries per-format
+`{x,y,zoom,turns,flipH}` placement (focus 0..1, zoom 1..8, quarter-turns
+0..3); advertised by `hello.view_options: instant_framing`. This is an output stage after photo geometry, not a
+material parameter. Full shape/bounds and inferred-vs-published dimensions
+are specified in HOST-PROTOCOL.md, “Research instant paper / authored ink”.
+No-film and ordinary stocks retain their previous output.
+
+Windows optional instant detail/border extension (source work, 2026-11-03):
+`hello.view_options: instant_output` advertises per-format
+`adjustments.instantOutput: {mini|polaroid600:{border,resolution,mtf}}`.
+Defaults true/0/false preserve existing pixels. Resolution is 0 or an integer
+256..4096 photo-detail long edge, with final file dimensions unchanged.
+Border=false returns the selected window without discarding framing or ink
+data; T-600-only optional MTF is a historical chart fit, not a new material
+response. Full validation, units and limitations are in HOST-PROTOCOL.md.
+
+The companion Windows `material_detail` capability accepts per-added-film
+`adjustments.materialDetail: {stock:{resolution,mtf}}`, default 0/false;
+resolution is 0 or an integer 256..8192. Only Double-X and Velvia 50 have
+optional fitted manufacturer MTF. The other three non-instant studies expose
+manual detail limits only. The engine supplies current-tier negative-plane
+scale; no transport-supplied material ID or millimetre scale is trusted.
+This is an opt-in output approximation, independent of measured profile data.
+
+Windows framing extension (2026-11-01): `overscan_follow_crop` is an additive
+boolean SHOOT field, path `film_render.overscan.follow_crop`, engine default
+false. A single-frame custom gate follows the pre-film crop with the selected
+stock/gauge's cross-film scale; it does not stretch the picture or change a
+material profile. False retains the strict physical gate aspect and existing
+pixels; half-frame pairs retain their previous physical path. The Windows
+host advertises this extension as `hello.view_options: crop_frame`; its app
+defaults single-photo borders to follow the crop. See HOST-PROTOCOL.md.
+
 Windows host extension, 2026-10-31: RAW decoder policy (`auto`, `libraw`,
 `candidate`) is a host decode option, recorded with the frozen source snapshot.
 It never crosses the film/paper parameter surface; see desktop/HOST-PROTOCOL.md.
@@ -30,6 +92,44 @@ moves.
 ---
 
 ## 1. The three calls that matter, mapped to engine code
+
+### Native exposure handoff (2026-10-30)
+
+`exposure_baseline_ev` is a native shoot-layer float (default `0`, range
+`[-64, 64]`, path `camera.exposure_baseline_ev`). With `auto_exposure=false`,
+it replaces the meter gain at the same pre-scene-placement node. With automatic
+exposure enabled it is ignored. `exposure_compensation_ev` retains its existing
+meaning and range. This is additive; absent fields retain previous behavior.
+
+The Windows Film Exposure slider displays and edits `exposure_compensation_ev`:
+placement on the film curve, with the existing print compensation (AGENTS trap
+30). It preserves automatic metering or the frozen pre-scene baseline. The
+baseline and total film exposure are separate readouts. The 2026-10-30 UI had
+instead edited the baseline, changing print brightness; this was corrected on
+2026-11-14 without rewriting existing recipes or changing engine arithmetic.
+Switching to Custom freezes the current native `solve` exposure reading without
+moving it past nonlinear scene placement; this handoff remains pixel-identical.
+Linear baseline (formerly labelled As Shot) clears both terms and disables automatic exposure. Selecting an
+automatic method clears the frozen baseline and manual compensation.
+
+Windows offers an explicit **Match camera preview brightness** action for a
+single RAW with a usable embedded JPEG. The host's read-only
+`camera_exposure_reference` measurement excludes meter gain and film
+compensation. Accepting it sets `auto_exposure=false` and freezes the returned
+EV in `exposure_baseline_ev`, preserving `exposure_compensation_ev`. This is a
+brightness reference, not a camera-tone-curve match. Optional sidecar
+`cameraExposure` provenance is outside the engine parameter wire; history
+retains it, while portable recipes and cross-photo exposure copies retain the
+numeric gain without claiming the other source's camera reference. A source
+or RAW-decode change marks saved provenance stale and keeps the frozen gain
+until the user measures again. Export uses the saved numeric recipe without
+remeasuring a camera JPEG. No measured material or engine arithmetic changes.
+
+Half-frame recipes carry optional `exposureBaselineEV` per hole, default `0`,
+range `[-64,64]`; it replaces that hole's meter contribution when `autoExposure`
+is false. It participates in source cache identity. Global pair baseline is
+always zero to avoid applying the gain twice. New recipes with nonzero frozen
+baselines require a client/engine that understands this extension.
 
 Do not build a new abstraction layer. `SimulationPipeline` already has the
 three primitives a render service needs:
@@ -1197,6 +1297,391 @@ Test: `engine/tests/host_no_film.py` (a host CTest, `spk_host_no_film_workflow`)
 Red on the host before this change (it wrote the print: max 38, mean 11.0 codes
 from the decode).
 
+## 20. Windows spatial controls (2026-11-01, shayt0ny)
+
+Additive `params_schema` float fields; transport/schema versions remain 1.
+All four require pipeline rebuilds (`live: false`). Existing `lens_blur_um`
+and `scanner_lens_blur` are unchanged. Sparse/old recipes retain these defaults.
+
+| wire field | native path | layer | range | default | meaning |
+|---|---|---|---|---|---|
+| `grain_blur` | `film_render.grain.blur` | shoot | 0–10 | 0.65 | Standard: existing density Gaussian in model pixels. Experimental Film: square transmittance footprint of side `pitch × sqrt(1 + 12 × grain_blur²)`; zero reads one pixel's physical area. Inactive grain bypasses it. |
+| `enlarger_lens_blur` | `enlarger.lens_blur` | print | 0–20 | 0 | Gaussian sigma in full-output pixels, scaled by the render tier. Log paper exposure → linear light → blur → log → paper development; never blur density curves. Direct film scans and DI bypass this stage. |
+| `scanner_unsharp_radius` | `scanner.unsharp_mask.0` | print | 0–20 | 0.7 | Existing USM sigma in full-output pixels; scaled by the tier. |
+| `scanner_unsharp_amount` | `scanner.unsharp_mask.1` | print | 0–4 | 0.7 | Existing USM gain; zero radius or amount skips sharpening. |
+
+The enlarger operation is a Windows/native extension: reviewed spektrafilm
+revision `3bb2c2d2801ff68b92019cf1dbcbb133d60832bc` declares this parameter
+but has no executing enlarger lens blur. Film/paper material data is unchanged.
+`print_spectral` is now a Neighbourhood stage, with demand from this same sigma;
+FIR needs a halo, IIR keeps the whole frame. Radius zero preserves old pixels.
+Frontend sidecar fields are `cameraLensBlurUm`, `grainBlur`, `enlargerLensBlur`,
+`scannerUnsharpRadius`, `scannerUnsharpAmount`. Export freezes these through
+the existing full parameter snapshot. They affect film views, not RAW/source
+views. Tests: `host_spatial_controls.py`, `spatialControls.test.ts` and
+`spatial-controls.spec.ts`; defaults are compared to the released 1.0.3 host.
+
+### Standard grain compatibility field (2026-11-03)
+
+Additive string field `grain_model`, native path `film_render.grain.model`,
+layer `shoot`, `live: false`, default `standard`. The only accepted value is
+`standard`; `film` and other identifiers are rejected at validation. Omission
+preserves Standard. Transport/schema versions remain 1. The upstream parity
+harness records this as a native-only compatibility field.
+
+The physical-coordinate experiment was withdrawn by the product owner on
+2026-11-03. There is no model picker or experimental render branch in the
+product. Frontend recipes normalize `effects.grainModel` to `standard`,
+including recipes saved by the prototype; the wire always sends `standard`.
+All other recipe values, measured stock data, established grain sampling,
+grain-chroma correction and compensated FP32 spectral integration are kept.
+Research files are historical and excluded from the product build.
+
 ### Personal Windows fork integration (2026-10-29)
 
 The integrated host also advertises `hello.view_options: ["no_film"]` and accepts bypass on `render_view`. Unlike the upstream RGBA16 intermediate described above, this fork retains encoded floating-point ProPhoto until post-processing and output, so reducing exposure can recover highlights above 1. This is an intentional precision extension, not a claim of identical upstream bypass pixels. Both `frame_options` and `view_options` are advertised for their respective methods. DI plus `no_film: true` is rejected. The paired tests are `host_no_film.py` (native view/RAW/cache) and `host_no_film_upstream.py` (R4 export/proof).
+
+### Studio Windows local adjustments (2026-10-31)
+
+Studio 1.0.0-win.1 adds optional `adjustments.localMasks` at the host's
+Post-Dev boundary, advertised by `hello.view_options` `local_masks`.
+This is not a film/material wire parameter. The full JSON shape, numerical
+bounds and coverage definition are in `desktop/HOST-PROTOCOL.md`,
+“Studio local masks”. At most eight brush/linear/radial regions blend local
+encoded-ProPhoto tone/color adjustments after global Layer 2 and before
+geometry/output conversion. The same object accompanies editor views,
+proofs and frozen file exports. Missing/empty masks preserve prior rendering;
+global Post-Dev disable also bypasses masks. Existing macOS top-level `masks`
+data is retained separately. Native checks: `host_local_masks.py`.
+
+### 5219 calibrated density-scan experiment (2026-11-04)
+
+Advertised by `capabilities.backend.experimental_features` containing
+`divere_5219`. Optional fields (absent values preserve the existing render):
+
+| Wire field | Default | Layer | Values |
+|---|---|---|---|
+| `divere_inversion` | false | shoot | bool |
+| `film_input_illuminant` | balanced | shoot | `balanced`, `T`, `D65` |
+| `divere_density_gamma` | 1 / 0.6 | print | 0.5…3 |
+
+The experiment requires `kodak_vision3_500t`, with `scan_film`,
+`digital_intermediate`, film edge and date back off. Unsupported combinations
+are refused. The shoot-layer gate is intentional: turning it off also removes
+the declared scene-light reconstruction, invalidating the cached negative.
+`balanced` keeps the established input adaptation. `T` uses the stock's
+reference illuminant; `D65` reconstructs daylight from already white-balanced
+input RGB. This is an explicit approximation, not retrieval of an original
+scene spectrum or an automatic change to the RAW decode's WB.
+
+The developed negative is read as base-free printing density. The existing
+profile-derived neutral wedge calibrates channel crossover at the stock's
+reference light, even when the image is reconstructed under D65. A DiVERE-style
+fixed-pivot density inversion (pivot 0.7) follows; `dmax` is derived so the
+0.184 neutral anchor remains fixed as density gamma changes. A working-space
+matrix is fitted on the complete developed/inverted scan at reference light,
+using a fixed sRGB fit gamut inside Pointer's gamut; neither the photograph nor
+its RGB representation changes the fit domain. Existing gamut mapping and
+output transfer are retained. This is a printing-density adaptation, not a literal port of DiVERE's
+Status M scanner matrix or its paper presets/AI WB. No second paper, EDR,
+print glare, scanner blur or unsharp pass is applied. Output is ordinary RGB,
+not Cineon; exports follow the same frozen params as the canvas. Paper-latitude
+measurement/fitting is refused in this experiment; the UI does not show a
+stale paper measurement as if it described the scan.
+
+`SPEKTRAFILM_STAGE_DUMP_DIR` enables diagnostic float32 readbacks at named
+boundaries. The default does no readback or file I/O. Files encode their
+width, height and channel count in the name and preserve stage units; density,
+log exposure and XYZ are not display RGB. Existing files are not overwritten.
+Tests: `spk_divere_5219`, `desktop/src/shared/divere.test.ts`, and the 5219 case
+in `LeftRail.bw.test.tsx`. Research and limitations: `WINDOWS_5219_DIVERE.md`.
+
+The Windows host's subsequent optional developed-positive cast correction
+is a Layer 2 view setting (`adjustments.castRemoval`), not an additional
+physical film/paper wire parameter. Its ranges, order, capability and bypass
+contract are in `desktop/HOST-PROTOCOL.md`, "Developed-image tone and optional
+cast correction". It retains the existing film/print pipeline. The separate
+5219 experiment is advertised only when `SPEKTRAFILM_EXPERIMENTAL_5219=1`.
+
+Windows 1.1.0 normal builds now exclude that research experiment at compile
+time (`SPEKTRALAB_EXPERIMENTAL_5219=OFF`): the environment flag alone cannot
+activate it. `divere_inversion:true` is refused; false remains readable for old
+sidecars. CPU/GPU device identity, Windows full-CPU export policy, job progress
+events and idle-memory release are additive host-layer features documented in
+`desktop/HOST-PROTOCOL.md` and `WINDOWS_CPU_RENDERING.md`; physical kernel
+precision in the preserved first build remains FP32. The Windows FP64 revision
+reports CPU `working_precision: float64` and `render_core: native-cpu-fp64`,
+without changing the image ABI. GPU preview remains FP32. Native kernels,
+full-precision residency and upstream reference gates: `WINDOWS_CPU_FP64.md`.
+The subsequent GPU revision shares the selected host for preview and export:
+CPU binary64 setup, GPU FP32 image kernels by default, full CPU FP64 when
+acceleration is Off or GPU initialization fails. A frozen export retains the
+same host's session for reuse. Explicit CPU-physical/GPU-output requests add
+actual output-device/fallback and transfer-timing fields at the host boundary;
+see `desktop/HOST-PROTOCOL.md`. No physical parameter or image ABI changes.
+
+### Windows style browsing and creative LUT (2026-11-09)
+
+The Windows host adds `hello.methods: render_style_preview, self_test` and
+`hello.view_options: creative_lut`. They are additive host/view capabilities,
+not macOS callable methods or physical film/paper parameters. Full shapes,
+limits and cancellation rules are in `desktop/HOST-PROTOCOL.md`, sections
+"Bounded style thumbnails", "Creative display LUT" and "Generated-chart self
+test". Style thumbnails are bounded private renders of an already decoded
+canonical single-photo source; they cannot update the editor session or serve
+as file proofs. The self test accepts only an empty parameter object and
+uses generated pixels and owned temporary files.
+
+Optional `adjustments.creativeLut` carries the complete version-1 encoded-sRGB
+1D/3D table, domain and 0..100 strength with the photo/recipe. It runs in
+Layer 2 after grade/detail/local masks/cast and before geometry/output,
+with shared CPU/GPU preview/proof/export behavior. Missing/null, zero amount,
+standard identity and Post-Dev bypass preserve the earlier path. Invalid
+objects are refused. Neither a style nor a creative LUT changes measured
+material responses, RAW white balance or the physical parameter schema.
+
+**Historical Windows device policy.** The CPU-edition and Hybrid descriptions
+below record the 2026-11-09 trial builds. The 2026-11-10 application instead
+chooses GPU or CPU at launch and uses one selected host for previews/proofs/
+files; those separate edition features and CPU-host IPC commands are removed.
+The optional `stochastic_seed` contract remains. The current transport policy
+is `desktop/HOST-PROTOCOL.md`, "Windows renderer selection".
+
+The separate Windows `cpu-only` application build pins preview/export device
+selection to the native CPU FP64 host and disables hardware output. Optional
+Rust-enriched `hello.acceleration.cpu_only` identifies it; it does not add a
+film parameter or replace any stage with spektralionkk's approximation tables.
+Independent-pixel/line scheduling changes preserve the existing computation
+order within each pixel/recurrence. Normal builds retain their previous device
+policy. Contract: `desktop/HOST-PROTOCOL.md`, "Windows CPU edition".
+
+### Windows optional hybrid preview/final routing (2026-11-09)
+
+**Superseded product routing:** current Windows builds offer GPU/CPU choices
+and one shared worker as specified by `desktop/HOST-PROTOCOL.md`, "Windows
+renderer selection". The historical hybrid policy below is not a current
+launcher option. Runtime device-memory recovery (2026-11-22) stops and reaps
+the GPU worker before native CPU FP64 startup. Complete frozen file/proof
+requests replay once with their original dimensions, decode/recipe/geometry,
+seed and collision policy, without an expired GPU session. A successful
+desktop replay adds optional result metadata
+`render_fallback: {from:"gpu",to:"cpu",reason:string}`; this is a desktop
+transport extension, not a physical render parameter or a native/macOS ABI
+change. Cancellation and the original request deadline remain effective.
+
+The Rust-enriched Windows acceleration mode additionally accepts `hybrid`.
+Interactive requests stay on the primary GPU host; a separate lazy native CPU
+FP64 host handles full-tier refinement, `export_frame`, `render_proof` and
+`export_cineon`. CPU/GPU session IDs are process-local. Frozen file requests
+must include `source_path`; direct primary export IPC is also routed to CPU
+and removes primary session IDs. This is an additive desktop transport policy,
+not a physical parameter, new LUT approximation or change to macOS methods.
+
+`hello.view_options: stochastic_seed` advertises an optional view/export
+`stochastic_seed`, an integer 0..4294967295. Omission retains the previous
+stochastic behavior. Presence seeds print glare (and a non-exact grain sampler
+if selected); the exact grain stream remains unchanged. A seed change
+invalidates the relevant cached print/non-exact negative. It does not alter
+film or paper profiles. Hybrid derives this seed from normalized source path
+so a reprint does not acquire a new glare field merely by changing processor.
+FP32 GPU and FP64 CPU are still different arithmetic implementations; matching
+the seed does not claim bit equality between them. The process namespaces,
+memory gate, cancellation and frozen-export contract are documented in
+`desktop/HOST-PROTOCOL.md`, "Windows hybrid rendering".
+
+The user subsequently permitted an optional 65³ native CPU print-table trial.
+`SPEKTRAFILM_CPU_PRINT_LUT=65` opts in at process start; no wire parameter or
+default changes. Backend `experimental_features: cpu_print_lut65`, optional
+`print_approximation` and distinct `math_mode` identify the request and keep
+display-cache keys distinct. The density -> XYZ approximation preserves the
+subsequent native glare/gamut/scanner/output ordering; incompatible paths use
+precise computation. This is not full-chain FP64 parity. Details and actual
+fallback scope: `WINDOWS_CPU_PRINT_LUT65_20261109.md`.
+
+### Independent optical diffusion and silver-paper grades (2026-11-10)
+
+Two additive shoot fields implement a generic neutral optical filter:
+`diffusion_active` (`camera.optical_diffusion_active`, bool, default false)
+and `diffusion_strength` (`camera.optical_diffusion_strength`, float 0..1,
+default 0.25). Either disabled or zero strength is an exact identity. This
+is separate from the unsupported legacy named diffusion families and does
+not claim a measured reproduction of a commercial filter.
+
+The filter mixes direct linear film exposure with a normalized three-scale
+Gaussian scatter before synthetic film edges, lens blur, halation, logarithms
+and development. The sigmas are 12/60/240 micrometres on film, with weights
+0.55/0.30/0.15; the scattered fraction is 0.35 times strength. CPU/GPU use the
+same existing blur operations and physical pixel pitch. RAW/no-film source
+rendering bypasses it; preview, proof and export share the physical pipeline.
+The operation stays in an existing whole-frame stage, independent of strip
+height. `deactivate_spatial_effects` disables it. No material data is changed.
+
+The Windows UI's Multigrade IV RC control uses the existing neutral M/Y pack
+and `print_exposure` fields from `engine/resources_product/paper_grades.json`.
+Grade 2 keeps its earlier neutral pack and exposure exactly. `00` is represented
+internally by -1; grades 0..5 support half steps. Half grades interpolate printing
+settings between measured integer rows; they are not additional measured paper
+profiles. Direct film scans, digital intermediate and DiVERE paths ignore this
+paper-only control. No new physical grade wire field is introduced.
+
+The CPU 65-cubic approximation now additionally requires the explicit default-off
+build option `SPEKTRALAB_EXPERIMENTAL_CPU_PRINT_LUT65`. Production CPU builds
+ignore the old environment opt-in and retain the precise spectral print path.
+
+### Windows destination chroma policy (2026-11-11)
+
+Desktop callers of `spk_output_transform` explicitly override the destination
+chroma knee with `[0.7, 0.995, 6]` and disable lightness compression. Source
+display, mapped editor display, ordinary file/proof output and legacy
+cross-space conversion use this shared policy on CPU/GPU. A proof displays
+the already mapped, quantised file without applying a second knee. This is
+output policy, with no new wire/recipe field or change to transport/schema
+versions. Null-override public engine defaults remain `[0, 1, 6]` with their
+existing lightness policy; film/paper measurements and physical calculation
+are untouched. Unconverted legacy RGBA16, legacy same-space pass-through,
+Cineon/DI codes and `write_image`'s finished pixels keep their contracts.
+
+### Windows fitted paper development controls (2026-11-11)
+
+`capabilities.backend.paper_development: true` explicitly advertises both
+additive fields. Clients connected to older hosts omit them, including their
+neutral values. Transport and schema versions remain 1.
+
+| field | internal path | type/layer | default | range |
+|---|---|---|---|---|
+| `print_contrast` | `print_render.density_curves_morph.gamma_factor` | float, print | 1 | 0.6–1.6 |
+| `developer_exhaustion` | `print_render.density_curves_morph.developer_exhaustion` | float, print | 0 | 0–1 |
+
+Both require a print-stage rebuild and reuse the cached developed negative.
+The activation flag is derived internally from contrast differing from 1 or
+exhaustion greater than 0; it is not a public field. Omitting both or sending
+1/0 keeps the exact previous inactive path. The existing fitted CDF model is
+copied to construct runtime paper-development tables; measured profile arrays
+and files are unchanged. Gamma scales the fitted centres and sigmas together.
+Exhaustion blends each layer toward a matched Gumbel-max CDF, with a common
+per-channel horizontal shift that preserves D(0); amplitudes and maximum
+density remain fixed. This is the established model control, not a claim of
+measured chemistry for each slider setting.
+
+The active algorithm requires a three-channel, three-layer `cdfs` model.
+Current supported print materials include eight original colour/cine papers,
+Ilford Multigrade IV RC and research Fujicolor Maxima. Future incompatible
+models are refused. Direct film scans, DI/DiVERE and integral instant studies
+bypass paper development; dormant values cannot change their codes. The app
+disables these controls in those modes and while viewing the decoded source;
+Print Effects off sends 1/0 while retaining saved preferences. Half-frame
+pairs share both settings across the film; individual-hole brightness/filter/
+preflash trims keep their existing four-field contract.
+
+
+## 21. Windows upstream feature surface (2026-11-22)
+
+Fixed source: JamesQiu2005/SpektraLab `360db89347852d8db9feca62cd8206978b24b995`.
+Native Vulkan and typed CPU64 implement the same new nodes. Negotiation uses
+`capabilities.backend.upstream_20261122 = true`; the frontend stores optional
+`params.extensions` and emits the following native fields only after negotiation.
+`film_format_mm` now accepts 3–300 mm. Existing recipes retain the optical path;
+`minilab_active` and `negative_hue_active` explicitly default to false.
+
+| Wire field | Type | Default | Layer | Range |
+|---|---|---|---|---|
+| `minilab_active` | bool | false | print | — |
+| `negative_hue_active` | bool | false | print | — |
+| `scan_hdr_headroom` | float | 0 | shoot | 0 … 16 |
+| `scan_hdr_stretch` | bool | false | shoot | — |
+| `scan_hdr_output_scale` | float | 1 | print | 0.0625 … 1 |
+| `grain_seed` | int | 0 | shoot | 0 … 2147483647 |
+| `diffusion_filter_active` | bool | false | shoot | — |
+| `diffusion_filter_family` | str | "black_pro_mist" | shoot | — |
+| `diffusion_filter_strength` | float | 0.5 | shoot | 0 … 2 |
+| `diffusion_filter_spatial_scale` | float | 1 | shoot | 0.25 … 4 |
+| `diffusion_filter_halo_warmth` | float | 0 | shoot | -1.5 … 1.5 |
+| `diffusion_filter_core_intensity` | float | 1 | shoot | 0 … 4 |
+| `diffusion_filter_core_size` | float | 1 | shoot | 0.25 … 4 |
+| `diffusion_filter_halo_intensity` | float | 1 | shoot | 0 … 4 |
+| `diffusion_filter_halo_size` | float | 1 | shoot | 0.25 … 4 |
+| `diffusion_filter_bloom_intensity` | float | 1 | shoot | 0 … 4 |
+| `diffusion_filter_bloom_size` | float | 1 | shoot | 0.25 … 4 |
+| `lens_aberrations_active` | bool | false | shoot | — |
+| `lens_field_curvature_um` | float | 0 | shoot | 0 … 120 |
+| `lens_astigmatism_um` | float | 0 | shoot | -120 … 120 |
+| `lens_field_exponent` | float | 2 | shoot | 1 … 4 |
+| `lens_sharp_radius` | float | 0 | shoot | 0 … 0.8 |
+| `lens_coma_um` | float | 0 | shoot | -150 … 150 |
+| `lens_spherical_amount` | float | 0 | shoot | 0 … 0.6 |
+| `lens_spherical_um` | float | 60 | shoot | 10 … 400 |
+| `lens_lateral_ca_r` | float | 0 | shoot | -3 … 3 |
+| `lens_lateral_ca_b` | float | 0 | shoot | -3 … 3 |
+| `lens_loca_um` | float | 0 | shoot | 0 … 30 |
+| `lens_loca_sign` | str | "purple" | shoot | — |
+| `lens_loca_highlight_gate` | float | 1 | shoot | 0 … 1 |
+| `leak_kind` | str | "off" | shoot | — |
+| `leak_amount` | float | 1 | shoot | 0 … 4 |
+| `leak_rate` | float | 1 | shoot | 0 … 1 |
+| `leak_front` | float | -1 | shoot | -1 … 1 |
+| `date_imprint_data_placement` | str | "gap" | shoot | — |
+| `date_imprint_data_leader` | str | "" | shoot | — |
+| `overscan_perforation` | str | "none" | shoot | — |
+| `overscan_falloff` | float | 0 | shoot | 0 … 1.5 |
+| `leak_seed` | int | 0 | shoot | 0 … 2147483647 |
+| `leak_edge` | float | 0 | shoot | 0 … 4 |
+
+String enums: diffusion family = black_pro_mist / pro_mist / glimmerglass /
+cinebloom; LoCA sign = purple / green; leak kind = off / auto / band / wash /
+spot; data placement = gap / perfs; perforation = none / ks65 (ks65 requires a
+120 format). A fixed seed reproduces its pattern; leak_edge is independent
+of leak_kind. Native schema validation is authoritative. The qualified minilab
+pair is Portra 400 → Portra Endura; unlisted pairs retain optical printing, as
+`engine/resources/minilab/README.md` specifies. Profile checks normalize only
+CRLF to LF for text-file identity; baked binary payload checks remain exact.
+
+### 21.1 Pre-film curves and scene masks
+
+`scene_curve` is a SHOOT string, empty by default, containing five equally
+sized comma-separated sample rows (RGB, luma, R, G, B), each at least two
+samples in 0..1. Both axes map −8..+8 EV. `params.sceneCurves` saves editable
+points and emits the sampled table.
+
+The native C ABI adds `spk_set_scene_layers(session,layers,count,frame_to_source,stamp,out_json)`
+with up to eight uint16 coverage planes, coverage and three log-cone gains.
+The planes are copied into persistent device memory on Windows. The wire
+`scene_layers` stamp must match the installed set; mismatches fail before
+using cached negatives. The stdio host accepts that field as a serialized
+LocalMask array, validates it, rasterizes canonical-source coverage at up to 4096 px
+long edge (never enlarging the source) and installs the matching set. Exposure, temperature and tint are
+applied before spectral reconstruction. Layer changes invalidate negatives,
+retain decoded source and do not enter exposure metering or medium probes.
+
+### 21.2 Portable signature and logo watermarks
+
+`scene_watermarks` is an empty-default SHOOT string containing a JSON
+Watermark array. `adjustments.watermarks` uses the same array on the finished
+view after geometry/paper composition/final resizing and before output
+conversion. Each mark has id, name, enabled, x/y in 0..1, width `size` in
+0.005..2 of image width, clockwise angle −180..180, opacity 0..1, color empty
+or #RRGGBB, and asset {width,height,rgba}. Assets are embedded sRGB straight
+RGBA8, base64, 1..1024 integer pixels per side. Each stage allows at most four
+marks and 1,048,576 asset pixels in total. PNG decoding belongs to the UI;
+no external asset path is needed by saved recipes or batch exports.
+
+Both backends decode sRGB, adapt to the working space and composite
+premultiplied alpha in linear light. Transparent pixels copy the original
+exactly. Scene coordinates follow source crop/turns/flips; finished coordinates
+refer to the whole finished output. Navigator, canvas, proof and normal file
+exports use the same native result. Cineon exports refuse an active finished
+watermark with a visible error directing the caller to the negative stage.
+Invalid embedded recipes leave session params and its render pipeline unchanged.
+
+### 21.3 Film gates and independent RAW white-balance components
+
+Film edges add 135_sprocket, 8_super, 16_super, 35_4perf, 65_5perf, 65_15perf.
+`spk_overscan_formats` exposes engine-owned gauge dimensions, cine pitch,
+perforation shape/count and neighbour advances. `overscan_geometry` retains
+normalized ordered gate corners and adds neighbours_mm for cine gauges.
+Windows crop-follow layout and two-half-frame documents remain supported.
+
+`decode.white_balance` in custom mode optionally carries boolean
+`temperature_as_shot` and `tint_as_shot`. A true component uses the target
+RAW's own unrounded As Shot value, ignoring its saved numeric placeholder;
+the other component can remain manual. If the camera component cannot be
+resolved, decoding fails rather than guessing. No flags preserves legacy WB.

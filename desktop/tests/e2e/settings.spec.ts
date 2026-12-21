@@ -10,6 +10,13 @@ test('settings distinguish browser-only capability gaps and never check updates 
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Check for Windows updates' })).toBeDisabled();
   expect(updateRequests).toBe(0);
+  await dialog.getByRole('button',{name:'Rendering',exact:true}).click();
+  const gpu=dialog.getByTestId('gpu-acceleration');await expect(gpu).toHaveText('Automatic');
+  await gpu.click();await page.getByRole('menuitem',{name:'Off — CPU',exact:true}).click();await expect(gpu).toHaveText('Off — CPU');
+  await page.reload();await expect(page.getByTestId('tier-badge')).toHaveText('full',{timeout:25000});
+  await page.keyboard.press('Control+,');await dialog.getByRole('button',{name:'Rendering',exact:true}).click();await expect(gpu).toHaveText('Off — CPU');
+  await gpu.click();await page.getByRole('menuitem',{name:'On',exact:true}).click();await expect(gpu).toHaveText('On');
+  await gpu.click();await page.getByRole('menuitem',{name:'Automatic',exact:true}).click();
   await dialog.getByRole('button', { name: 'Memory', exact: true }).click();
   await expect(dialog.getByTestId('memory-ledger')).toBeVisible();
   await expect(dialog.getByText('Available in the desktop application.')).toBeVisible();

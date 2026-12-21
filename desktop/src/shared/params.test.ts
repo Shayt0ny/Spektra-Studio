@@ -17,6 +17,22 @@ import {
 const fields = new Map((schema as { name: string; layer: string; type: string; range?: number[] }[]).map((f) => [f.name, f]));
 
 describe('the wire', () => {
+  it.each(['average', 'median'] as const)('recognizes saved %s metering without changing the default intent', method => {
+    const selected=applyAEMethod(FILM_PARAMS_DEFAULT,method);
+    expect(aeMethodOf(decodeFilmParams(selected))).toBe(method);
+    expect(fullDelta(selected).auto_exposure_method).toBe(method);
+    expect(FILM_PARAMS_DEFAULT.autoExposureMethod).toBe('balanced');
+  });
+  it('keeps Standard grain when loading an experimental recipe or constructing the wire', () => {
+    expect(decodeFilmParams({}).effects.grainModel).toBe('standard');
+    expect(decodeFilmParams({ effects: { grainModel: 'invalid' } }).effects.grainModel).toBe('standard');
+    const film = decodeFilmParams({ ...FILM_PARAMS_DEFAULT, effects: { grainModel: 'film' } });
+    expect(film.effects.grainModel).toBe('standard');
+    expect(delta(film, FILM_PARAMS_DEFAULT).delta).toEqual({});
+    const stale = structuredClone(FILM_PARAMS_DEFAULT);
+    Object.assign(stale.effects, { grainModel: 'film' });
+    expect(wire(stale).find((f) => f.name === 'grain_model')?.value).toBe('standard');
+  });
   it('names only fields the engine schema declares, on the engine layer, with the right types', () => {
     // Every feature on, every optional row present.
     const p = {

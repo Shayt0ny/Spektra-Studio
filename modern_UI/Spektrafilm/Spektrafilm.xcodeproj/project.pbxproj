@@ -514,25 +514,36 @@
 		215930583F367EC69222620A /* cam16.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "cam16.cpp"; path = "../../engine/src/core/cam16.cpp"; sourceTree = SOURCE_ROOT; };
 		6DC1D74BE67AD1075040BAA8 /* colour.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "colour.cpp"; path = "../../engine/src/core/colour.cpp"; sourceTree = SOURCE_ROOT; };
 		77D9C5C0A25442DE67A9B1DE /* curves.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "curves.cpp"; path = "../../engine/src/core/curves.cpp"; sourceTree = SOURCE_ROOT; };
+		E41B7DCBD1B8F3D71E68B539 /* diffusion_psf.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "diffusion_psf.cpp"; path = "../../engine/src/core/diffusion_psf.cpp"; sourceTree = SOURCE_ROOT; };
 		EA8352F54C0DA5761E29342C /* digital_intermediate.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "digital_intermediate.cpp"; path = "../../engine/src/core/digital_intermediate.cpp"; sourceTree = SOURCE_ROOT; };
 		9F7B85F45EBDF1CE3728F27D /* hanatos.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "hanatos.cpp"; path = "../../engine/src/core/hanatos.cpp"; sourceTree = SOURCE_ROOT; };
+		44F1235068E2EF1B7A888CD7 /* hdr_curves.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "hdr_curves.cpp"; path = "../../engine/src/core/hdr_curves.cpp"; sourceTree = SOURCE_ROOT; };
 		9DFC1577C6F351347984BBA6 /* json.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "json.cpp"; path = "../../engine/src/core/json.cpp"; sourceTree = SOURCE_ROOT; };
 		5F12CEA67BE4CABCBD8A194F /* latitude_fit.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "latitude_fit.cpp"; path = "../../engine/src/core/latitude_fit.cpp"; sourceTree = SOURCE_ROOT; };
+		43CC110C007CED54D4445816 /* minilab.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "minilab.cpp"; path = "../../engine/src/core/minilab.cpp"; sourceTree = SOURCE_ROOT; };
+		9F5E0B151D9833D94CE2BCE2 /* negative_hue.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "negative_hue.cpp"; path = "../../engine/src/core/negative_hue.cpp"; sourceTree = SOURCE_ROOT; };
 		0F90D106A52C5D6476740420 /* numeric.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "numeric.cpp"; path = "../../engine/src/core/numeric.cpp"; sourceTree = SOURCE_ROOT; };
 		2C61086C8EC6D0D28BE6D34A /* params.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "params.cpp"; path = "../../engine/src/core/params.cpp"; sourceTree = SOURCE_ROOT; };
 		A5E364C2C3926AF21426B912 /* print_lut.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "print_lut.cpp"; path = "../../engine/src/core/print_lut.cpp"; sourceTree = SOURCE_ROOT; };
 		9119F49C212A771C5930C93C /* printing.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "printing.cpp"; path = "../../engine/src/core/printing.cpp"; sourceTree = SOURCE_ROOT; };
 		3C85018F7CFC2D41AC98B13B /* profile.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "profile.cpp"; path = "../../engine/src/core/profile.cpp"; sourceTree = SOURCE_ROOT; };
+		FA641AEAB3C692909345600B /* scan_hdr.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "scan_hdr.cpp"; path = "../../engine/src/core/scan_hdr.cpp"; sourceTree = SOURCE_ROOT; };
 		1D045DFCC1EDDCD6A7A24BAC /* setup_cache.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "setup_cache.cpp"; path = "../../engine/src/core/setup_cache.cpp"; sourceTree = SOURCE_ROOT; };
 		4B3FFEDB7D788D9CE9176200 /* spectral.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "spectral.cpp"; path = "../../engine/src/core/spectral.cpp"; sourceTree = SOURCE_ROOT; };
 		07C47698192131C92F2CB924 /* metal_gpu.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "metal_gpu.cpp"; path = "../../engine/src/gpu/metal_gpu.cpp"; sourceTree = SOURCE_ROOT; };
 		F6410F0A97C5410171E3B7A9 /* metal_impl.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "metal_impl.cpp"; path = "../../engine/src/gpu/metal_impl.cpp"; sourceTree = SOURCE_ROOT; };
 		C132A91149E2E1D76F4F8C2E /* blur.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "blur.cpp"; path = "../../engine/src/pipeline/blur.cpp"; sourceTree = SOURCE_ROOT; };
 		C8D24B2105DE16C5200297CC /* contrast_mask.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "contrast_mask.cpp"; path = "../../engine/src/pipeline/contrast_mask.cpp"; sourceTree = SOURCE_ROOT; };
+		5279C8489C6E8DDF5B62942A /* disk_checkpoint.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "disk_checkpoint.cpp"; path = "../../engine/src/pipeline/disk_checkpoint.cpp"; sourceTree = SOURCE_ROOT; };
+		1E993CCC7E057CF39C06686F /* edge_raster.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "edge_raster.cpp"; path = "../../engine/src/pipeline/edge_raster.cpp"; sourceTree = SOURCE_ROOT; };
 		E2C17B8BF9B1AE15206603D4 /* engine.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "engine.cpp"; path = "../../engine/src/pipeline/engine.cpp"; sourceTree = SOURCE_ROOT; };
+		DE72D278ECC117ABA8EDB29B /* imprint_raster.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "imprint_raster.cpp"; path = "../../engine/src/pipeline/imprint_raster.cpp"; sourceTree = SOURCE_ROOT; };
+		DD512A3FCBF58827641433EB /* lens.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "lens.cpp"; path = "../../engine/src/pipeline/lens.cpp"; sourceTree = SOURCE_ROOT; };
 		0690E24369EB1BEF328A5C19 /* overscan.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "overscan.cpp"; path = "../../engine/src/pipeline/overscan.cpp"; sourceTree = SOURCE_ROOT; };
 		05255F333E49F5B4B78CE005 /* pipeline.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "pipeline.cpp"; path = "../../engine/src/pipeline/pipeline.cpp"; sourceTree = SOURCE_ROOT; };
 		6B9E732572541F028D0B239A /* scene_latitude.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "scene_latitude.cpp"; path = "../../engine/src/pipeline/scene_latitude.cpp"; sourceTree = SOURCE_ROOT; };
+		E98DB66E3890357F1F4A49F6 /* scene_layers.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "scene_layers.cpp"; path = "../../engine/src/pipeline/scene_layers.cpp"; sourceTree = SOURCE_ROOT; };
+		EDA1C5DC66EA2AAD3EB304B9 /* view_process.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = "view_process.cpp"; path = "../../engine/src/pipeline/view_process.cpp"; sourceTree = SOURCE_ROOT; };
 		6E206BF4A16CC067140F0164 /* Engine */ = {
 			isa = PBXGroup;
 			children = (
@@ -540,25 +551,36 @@
 				215930583F367EC69222620A /* cam16.cpp */,
 				6DC1D74BE67AD1075040BAA8 /* colour.cpp */,
 				77D9C5C0A25442DE67A9B1DE /* curves.cpp */,
+				E41B7DCBD1B8F3D71E68B539 /* diffusion_psf.cpp */,
 				EA8352F54C0DA5761E29342C /* digital_intermediate.cpp */,
 				9F7B85F45EBDF1CE3728F27D /* hanatos.cpp */,
+				44F1235068E2EF1B7A888CD7 /* hdr_curves.cpp */,
 				9DFC1577C6F351347984BBA6 /* json.cpp */,
 				5F12CEA67BE4CABCBD8A194F /* latitude_fit.cpp */,
+				43CC110C007CED54D4445816 /* minilab.cpp */,
+				9F5E0B151D9833D94CE2BCE2 /* negative_hue.cpp */,
 				0F90D106A52C5D6476740420 /* numeric.cpp */,
 				2C61086C8EC6D0D28BE6D34A /* params.cpp */,
 				A5E364C2C3926AF21426B912 /* print_lut.cpp */,
 				9119F49C212A771C5930C93C /* printing.cpp */,
 				3C85018F7CFC2D41AC98B13B /* profile.cpp */,
+				FA641AEAB3C692909345600B /* scan_hdr.cpp */,
 				1D045DFCC1EDDCD6A7A24BAC /* setup_cache.cpp */,
 				4B3FFEDB7D788D9CE9176200 /* spectral.cpp */,
 				07C47698192131C92F2CB924 /* metal_gpu.cpp */,
 				F6410F0A97C5410171E3B7A9 /* metal_impl.cpp */,
 				C132A91149E2E1D76F4F8C2E /* blur.cpp */,
 				C8D24B2105DE16C5200297CC /* contrast_mask.cpp */,
+				5279C8489C6E8DDF5B62942A /* disk_checkpoint.cpp */,
+				1E993CCC7E057CF39C06686F /* edge_raster.cpp */,
 				E2C17B8BF9B1AE15206603D4 /* engine.cpp */,
+				DE72D278ECC117ABA8EDB29B /* imprint_raster.cpp */,
+				DD512A3FCBF58827641433EB /* lens.cpp */,
 				0690E24369EB1BEF328A5C19 /* overscan.cpp */,
 				05255F333E49F5B4B78CE005 /* pipeline.cpp */,
-				6B9E732572541F028D0B239A /* scene_latitude.cpp */
+				6B9E732572541F028D0B239A /* scene_latitude.cpp */,
+				E98DB66E3890357F1F4A49F6 /* scene_layers.cpp */,
+				EDA1C5DC66EA2AAD3EB304B9 /* view_process.cpp */
 			);
 			name = Engine;
 			sourceTree = "<group>";
@@ -695,25 +717,36 @@
 		0F30A014F4BA62E1C14EB021 /* cam16.cpp */ = {isa = PBXBuildFile; fileRef = 215930583F367EC69222620A; };
 		2B521A13252EB54427CCCF01 /* colour.cpp */ = {isa = PBXBuildFile; fileRef = 6DC1D74BE67AD1075040BAA8; };
 		AB8C3928053AAB9AB77EA40D /* curves.cpp */ = {isa = PBXBuildFile; fileRef = 77D9C5C0A25442DE67A9B1DE; };
+		5136AF2DF7D9DD75BA2EC5A2 /* diffusion_psf.cpp */ = {isa = PBXBuildFile; fileRef = E41B7DCBD1B8F3D71E68B539; };
 		86B6D04E6F59871A2E4744D8 /* digital_intermediate.cpp */ = {isa = PBXBuildFile; fileRef = EA8352F54C0DA5761E29342C; };
 		4B244FF0BD1A80C0B7D36387 /* hanatos.cpp */ = {isa = PBXBuildFile; fileRef = 9F7B85F45EBDF1CE3728F27D; };
+		3E3711C6CF39C0C0E3A4FC35 /* hdr_curves.cpp */ = {isa = PBXBuildFile; fileRef = 44F1235068E2EF1B7A888CD7; };
 		405222C6C44FB7336C0C5250 /* json.cpp */ = {isa = PBXBuildFile; fileRef = 9DFC1577C6F351347984BBA6; };
 		32433A8A6DF71B84C3183326 /* latitude_fit.cpp */ = {isa = PBXBuildFile; fileRef = 5F12CEA67BE4CABCBD8A194F; };
+		7BA6CC2B9B02D4D7018C19D8 /* minilab.cpp */ = {isa = PBXBuildFile; fileRef = 43CC110C007CED54D4445816; };
+		AE1EC3DB7A830AE15E681D4A /* negative_hue.cpp */ = {isa = PBXBuildFile; fileRef = 9F5E0B151D9833D94CE2BCE2; };
 		B206AEA83F7808A81CCCCA6E /* numeric.cpp */ = {isa = PBXBuildFile; fileRef = 0F90D106A52C5D6476740420; };
 		B906BEFAAFE209A2C0D00A48 /* params.cpp */ = {isa = PBXBuildFile; fileRef = 2C61086C8EC6D0D28BE6D34A; };
 		8FC0EB8271705185420472B0 /* print_lut.cpp */ = {isa = PBXBuildFile; fileRef = A5E364C2C3926AF21426B912; };
 		8CFC19CC09B2BB8F9C435D4C /* printing.cpp */ = {isa = PBXBuildFile; fileRef = 9119F49C212A771C5930C93C; };
 		D7897A126A90A8BE6BC8D2FB /* profile.cpp */ = {isa = PBXBuildFile; fileRef = 3C85018F7CFC2D41AC98B13B; };
+		55C3924E65BBF7C31717947F /* scan_hdr.cpp */ = {isa = PBXBuildFile; fileRef = FA641AEAB3C692909345600B; };
 		CB17EB6046ACCFAF88E60F20 /* setup_cache.cpp */ = {isa = PBXBuildFile; fileRef = 1D045DFCC1EDDCD6A7A24BAC; };
 		57D44DCC31EA6D2C4F4CEE2D /* spectral.cpp */ = {isa = PBXBuildFile; fileRef = 4B3FFEDB7D788D9CE9176200; };
 		482DD0A9D7EF5BCF0D8B273F /* metal_gpu.cpp */ = {isa = PBXBuildFile; fileRef = 07C47698192131C92F2CB924; };
 		A4F4DB9D1206599FBE5DFD58 /* metal_impl.cpp */ = {isa = PBXBuildFile; fileRef = F6410F0A97C5410171E3B7A9; };
 		0E89615A1A137B8283BBD90D /* blur.cpp */ = {isa = PBXBuildFile; fileRef = C132A91149E2E1D76F4F8C2E; };
 		6F0E6DC1854E974751B4ACC0 /* contrast_mask.cpp */ = {isa = PBXBuildFile; fileRef = C8D24B2105DE16C5200297CC; };
+		F4A5C39B1185DB4CFFD50F1B /* disk_checkpoint.cpp */ = {isa = PBXBuildFile; fileRef = 5279C8489C6E8DDF5B62942A; };
+		69FC83D203ECB805B50899C2 /* edge_raster.cpp */ = {isa = PBXBuildFile; fileRef = 1E993CCC7E057CF39C06686F; };
 		6CA1845EA1FCDAA29F4BB5EE /* engine.cpp */ = {isa = PBXBuildFile; fileRef = E2C17B8BF9B1AE15206603D4; };
+		E845D20C00013407D3CA2289 /* imprint_raster.cpp */ = {isa = PBXBuildFile; fileRef = DE72D278ECC117ABA8EDB29B; };
+		DD75DC703FBF3084411138F8 /* lens.cpp */ = {isa = PBXBuildFile; fileRef = DD512A3FCBF58827641433EB; };
 		739140E1BD3C8FFAD4F08CBA /* overscan.cpp */ = {isa = PBXBuildFile; fileRef = 0690E24369EB1BEF328A5C19; };
 		BD74FC412EEF846209C82BB3 /* pipeline.cpp */ = {isa = PBXBuildFile; fileRef = 05255F333E49F5B4B78CE005; };
 		4B468E1B214531456EBD198F /* scene_latitude.cpp */ = {isa = PBXBuildFile; fileRef = 6B9E732572541F028D0B239A; };
+		8761C9E3D4C4F7BCC37CB72A /* scene_layers.cpp */ = {isa = PBXBuildFile; fileRef = E98DB66E3890357F1F4A49F6; };
+		D98828DB98506A7FA1CF9915 /* view_process.cpp */ = {isa = PBXBuildFile; fileRef = EDA1C5DC66EA2AAD3EB304B9; };
 		AB6F1305312B9996E2538FF8 /* app-sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -828,25 +861,36 @@
 				0F30A014F4BA62E1C14EB021 /* cam16.cpp */,
 				2B521A13252EB54427CCCF01 /* colour.cpp */,
 				AB8C3928053AAB9AB77EA40D /* curves.cpp */,
+				5136AF2DF7D9DD75BA2EC5A2 /* diffusion_psf.cpp */,
 				86B6D04E6F59871A2E4744D8 /* digital_intermediate.cpp */,
 				4B244FF0BD1A80C0B7D36387 /* hanatos.cpp */,
+				3E3711C6CF39C0C0E3A4FC35 /* hdr_curves.cpp */,
 				405222C6C44FB7336C0C5250 /* json.cpp */,
 				32433A8A6DF71B84C3183326 /* latitude_fit.cpp */,
+				7BA6CC2B9B02D4D7018C19D8 /* minilab.cpp */,
+				AE1EC3DB7A830AE15E681D4A /* negative_hue.cpp */,
 				B206AEA83F7808A81CCCCA6E /* numeric.cpp */,
 				B906BEFAAFE209A2C0D00A48 /* params.cpp */,
 				8FC0EB8271705185420472B0 /* print_lut.cpp */,
 				8CFC19CC09B2BB8F9C435D4C /* printing.cpp */,
 				D7897A126A90A8BE6BC8D2FB /* profile.cpp */,
+				55C3924E65BBF7C31717947F /* scan_hdr.cpp */,
 				CB17EB6046ACCFAF88E60F20 /* setup_cache.cpp */,
 				57D44DCC31EA6D2C4F4CEE2D /* spectral.cpp */,
 				482DD0A9D7EF5BCF0D8B273F /* metal_gpu.cpp */,
 				A4F4DB9D1206599FBE5DFD58 /* metal_impl.cpp */,
 				0E89615A1A137B8283BBD90D /* blur.cpp */,
 				6F0E6DC1854E974751B4ACC0 /* contrast_mask.cpp */,
+				F4A5C39B1185DB4CFFD50F1B /* disk_checkpoint.cpp */,
+				69FC83D203ECB805B50899C2 /* edge_raster.cpp */,
 				6CA1845EA1FCDAA29F4BB5EE /* engine.cpp */,
+				E845D20C00013407D3CA2289 /* imprint_raster.cpp */,
+				DD75DC703FBF3084411138F8 /* lens.cpp */,
 				739140E1BD3C8FFAD4F08CBA /* overscan.cpp */,
 				BD74FC412EEF846209C82BB3 /* pipeline.cpp */,
-				4B468E1B214531456EBD198F /* scene_latitude.cpp */
+				4B468E1B214531456EBD198F /* scene_latitude.cpp */,
+				8761C9E3D4C4F7BCC37CB72A /* scene_layers.cpp */,
+				D98828DB98506A7FA1CF9915 /* view_process.cpp */
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1041,25 +1085,36 @@
 		ECA0DD54952585BB6E1183F2 /* cam16.cpp */ = {isa = PBXBuildFile; fileRef = 215930583F367EC69222620A; };
 		61D521516170F106DD5E1A00 /* colour.cpp */ = {isa = PBXBuildFile; fileRef = 6DC1D74BE67AD1075040BAA8; };
 		5DC6EE808B8B0BFFF9804FCE /* curves.cpp */ = {isa = PBXBuildFile; fileRef = 77D9C5C0A25442DE67A9B1DE; };
+		788A9A6645DEC882A83020D6 /* diffusion_psf.cpp */ = {isa = PBXBuildFile; fileRef = E41B7DCBD1B8F3D71E68B539; };
 		B4EB984940511B4E30007EFC /* digital_intermediate.cpp */ = {isa = PBXBuildFile; fileRef = EA8352F54C0DA5761E29342C; };
 		846920E85821D5CB35A22269 /* hanatos.cpp */ = {isa = PBXBuildFile; fileRef = 9F7B85F45EBDF1CE3728F27D; };
+		1FC8B0014D11014574AA3955 /* hdr_curves.cpp */ = {isa = PBXBuildFile; fileRef = 44F1235068E2EF1B7A888CD7; };
 		962A62FDFE65F3D694D84DB2 /* json.cpp */ = {isa = PBXBuildFile; fileRef = 9DFC1577C6F351347984BBA6; };
 		F8636519E12B3F0CD9687393 /* latitude_fit.cpp */ = {isa = PBXBuildFile; fileRef = 5F12CEA67BE4CABCBD8A194F; };
+		9CEE96BA719265C730A249B6 /* minilab.cpp */ = {isa = PBXBuildFile; fileRef = 43CC110C007CED54D4445816; };
+		FC36CC7E243800B1D7E15AB6 /* negative_hue.cpp */ = {isa = PBXBuildFile; fileRef = 9F5E0B151D9833D94CE2BCE2; };
 		A19AFA4731E13A31D5D3BFB2 /* numeric.cpp */ = {isa = PBXBuildFile; fileRef = 0F90D106A52C5D6476740420; };
 		6071A88A4FC60DDCDB84916D /* params.cpp */ = {isa = PBXBuildFile; fileRef = 2C61086C8EC6D0D28BE6D34A; };
 		C5D3DA18A7C42703ED74B499 /* print_lut.cpp */ = {isa = PBXBuildFile; fileRef = A5E364C2C3926AF21426B912; };
 		A98D3943D16E7337B26C08FB /* printing.cpp */ = {isa = PBXBuildFile; fileRef = 9119F49C212A771C5930C93C; };
 		48C2311A336025131CA822D3 /* profile.cpp */ = {isa = PBXBuildFile; fileRef = 3C85018F7CFC2D41AC98B13B; };
+		B072AB2ACF9BD36F59621408 /* scan_hdr.cpp */ = {isa = PBXBuildFile; fileRef = FA641AEAB3C692909345600B; };
 		BCECA8FDDA59F8AA6970A9E5 /* setup_cache.cpp */ = {isa = PBXBuildFile; fileRef = 1D045DFCC1EDDCD6A7A24BAC; };
 		6735E7D53480CA38E9066797 /* spectral.cpp */ = {isa = PBXBuildFile; fileRef = 4B3FFEDB7D788D9CE9176200; };
 		6D4B82F753B6D02C449672D2 /* metal_gpu.cpp */ = {isa = PBXBuildFile; fileRef = 07C47698192131C92F2CB924; };
 		7C9C81F98D4A6268C5936C6D /* metal_impl.cpp */ = {isa = PBXBuildFile; fileRef = F6410F0A97C5410171E3B7A9; };
 		24D197279CD10B683F6D9288 /* blur.cpp */ = {isa = PBXBuildFile; fileRef = C132A91149E2E1D76F4F8C2E; };
 		5E1CCA6DDEE2901B5E986E69 /* contrast_mask.cpp */ = {isa = PBXBuildFile; fileRef = C8D24B2105DE16C5200297CC; };
+		94AFA802280F6B5893F3B588 /* disk_checkpoint.cpp */ = {isa = PBXBuildFile; fileRef = 5279C8489C6E8DDF5B62942A; };
+		120E3A733AF20A606C567B16 /* edge_raster.cpp */ = {isa = PBXBuildFile; fileRef = 1E993CCC7E057CF39C06686F; };
 		2B2733A93D5E1AD3A25E2445 /* engine.cpp */ = {isa = PBXBuildFile; fileRef = E2C17B8BF9B1AE15206603D4; };
+		E75AF68D4114E3DD03C107E5 /* imprint_raster.cpp */ = {isa = PBXBuildFile; fileRef = DE72D278ECC117ABA8EDB29B; };
+		E4E5336D51A00B55EC455314 /* lens.cpp */ = {isa = PBXBuildFile; fileRef = DD512A3FCBF58827641433EB; };
 		8A491C1B70D9B2FCE86A9694 /* overscan.cpp */ = {isa = PBXBuildFile; fileRef = 0690E24369EB1BEF328A5C19; };
 		603567AF9E3F5DBD58D00DD0 /* pipeline.cpp */ = {isa = PBXBuildFile; fileRef = 05255F333E49F5B4B78CE005; };
 		E03FCC86E58095D656B72473 /* scene_latitude.cpp */ = {isa = PBXBuildFile; fileRef = 6B9E732572541F028D0B239A; };
+		EE94F495977FF74A4DB0B68F /* scene_layers.cpp */ = {isa = PBXBuildFile; fileRef = E98DB66E3890357F1F4A49F6; };
+		0315EA9808E00EC6C3531F6B /* view_process.cpp */ = {isa = PBXBuildFile; fileRef = EDA1C5DC66EA2AAD3EB304B9; };
 		1F4D89CC2FE4F3BC028B2B29 /* test-sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -1234,25 +1289,36 @@
 				ECA0DD54952585BB6E1183F2 /* cam16.cpp */,
 				61D521516170F106DD5E1A00 /* colour.cpp */,
 				5DC6EE808B8B0BFFF9804FCE /* curves.cpp */,
+				788A9A6645DEC882A83020D6 /* diffusion_psf.cpp */,
 				B4EB984940511B4E30007EFC /* digital_intermediate.cpp */,
 				846920E85821D5CB35A22269 /* hanatos.cpp */,
+				1FC8B0014D11014574AA3955 /* hdr_curves.cpp */,
 				962A62FDFE65F3D694D84DB2 /* json.cpp */,
 				F8636519E12B3F0CD9687393 /* latitude_fit.cpp */,
+				9CEE96BA719265C730A249B6 /* minilab.cpp */,
+				FC36CC7E243800B1D7E15AB6 /* negative_hue.cpp */,
 				A19AFA4731E13A31D5D3BFB2 /* numeric.cpp */,
 				6071A88A4FC60DDCDB84916D /* params.cpp */,
 				C5D3DA18A7C42703ED74B499 /* print_lut.cpp */,
 				A98D3943D16E7337B26C08FB /* printing.cpp */,
 				48C2311A336025131CA822D3 /* profile.cpp */,
+				B072AB2ACF9BD36F59621408 /* scan_hdr.cpp */,
 				BCECA8FDDA59F8AA6970A9E5 /* setup_cache.cpp */,
 				6735E7D53480CA38E9066797 /* spectral.cpp */,
 				6D4B82F753B6D02C449672D2 /* metal_gpu.cpp */,
 				7C9C81F98D4A6268C5936C6D /* metal_impl.cpp */,
 				24D197279CD10B683F6D9288 /* blur.cpp */,
 				5E1CCA6DDEE2901B5E986E69 /* contrast_mask.cpp */,
+				94AFA802280F6B5893F3B588 /* disk_checkpoint.cpp */,
+				120E3A733AF20A606C567B16 /* edge_raster.cpp */,
 				2B2733A93D5E1AD3A25E2445 /* engine.cpp */,
+				E75AF68D4114E3DD03C107E5 /* imprint_raster.cpp */,
+				E4E5336D51A00B55EC455314 /* lens.cpp */,
 				8A491C1B70D9B2FCE86A9694 /* overscan.cpp */,
 				603567AF9E3F5DBD58D00DD0 /* pipeline.cpp */,
-				E03FCC86E58095D656B72473 /* scene_latitude.cpp */
+				E03FCC86E58095D656B72473 /* scene_latitude.cpp */,
+				EE94F495977FF74A4DB0B68F /* scene_layers.cpp */,
+				0315EA9808E00EC6C3531F6B /* view_process.cpp */
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -1,8 +1,51 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createReviewStore, reviewKey } from './review';
+import { createReviewStore,lighttableStore, reviewKey, reviewEntries } from './review';
+import {libraryStore} from './library';
 const files = Array.from({ length: 3 }, (_, i) => ({ path: `/owned/${i}.NEF`, name: `${i}.NEF`, size: i + 1, mtime_ms: 1 }));
 
 describe('independent review decisions', () => {
+  it('removes excluded catalogue records after persistence and restores the fixed range without source I/O',async()=>{
+    const priorLibrary=libraryStore.getState(),priorReview=lighttableStore.getState();
+    try{
+      libraryStore.setState({ready:true,dirty:false,photos:Object.fromEntries(files.map(file=>[file.path,{file,tags:[]}]))});
+      lighttableStore.setState({open:true,ready:true,entries:files,sourceEntries:files,current:files[0]!.path,reference:files[0]!.path,filter:'all'});
+      libraryStore.getState().excludeFromView([files[0]!.path]);
+      expect(lighttableStore.getState().current).toBe(files[0]!.path);
+      // A rejected save is rolled back before the durable state transition.
+      libraryStore.getState().restoreToView([files[0]!.path]);libraryStore.setState({dirty:false});
+      expect(lighttableStore.getState().entries).toEqual(files);expect(lighttableStore.getState().current).toBe(files[0]!.path);
+      libraryStore.getState().excludeFromView([files[0]!.path]);libraryStore.setState({dirty:false});
+      expect(lighttableStore.getState().entries).toEqual(files.slice(1));expect(lighttableStore.getState().current).toBe(files[1]!.path);
+      expect(lighttableStore.getState().reference).toBeNull();expect(lighttableStore.getState().sourceEntries).toEqual(files);
+      libraryStore.getState().restoreToView([files[0]!.path]);libraryStore.setState({dirty:false});
+      expect(lighttableStore.getState().entries).toEqual(files);
+    }finally{
+      libraryStore.setState({dirty:false});await libraryStore.getState().flush();
+      libraryStore.setState(priorLibrary);lighttableStore.setState(priorReview);
+    }
+  });
+  it('opens and closes export browsing without storage, migration or mark writes', async () => {
+    const load = vi.fn(async () => null), save = vi.fn(async () => {}), prepare = vi.fn(async () => ({})), apply = vi.fn(), flush = vi.fn(async () => true);
+    const store = createReviewStore({ load, save }, { prepare, apply, flush });
+    await store.getState().start(files, files[0]!.path, true);
+    store.getState().mark('reject'); store.getState().undoMark();
+    expect(store.getState().marks).toEqual({});
+    expect(await store.getState().close()).toBe(true);
+    for (const action of [load, save, prepare, apply, flush]) expect(action).not.toHaveBeenCalled();
+  });
+  it('filters review views without losing the fixed source range or mixing selection with marks', async () => {
+    const store = createReviewStore({ load: async () => ({ marks: { [reviewKey(files[0]!)]: 'keep', [reviewKey(files[1]!)]: 'reject' } }), save: async () => {} });
+    await store.getState().start(files, files[2]!.path);
+    store.getState().setFilter('keep');
+    expect(reviewEntries(store.getState())).toEqual([files[0]]);
+    expect(store.getState().current).toBe(files[0]!.path);
+    store.getState().mark('unmarked');
+    expect(store.getState().current).toBeNull();
+    expect(store.getState().entries).toEqual(files);
+    store.getState().setFilter('all');
+    expect(reviewEntries(store.getState())).toEqual(files);
+    await store.getState().flush();
+  });
   it('persists decisions separately, keeps the review range fixed and undoes only review marks', async () => {
     const save = vi.fn(async () => {}), store = createReviewStore({ load: async () => null, save });
     await store.getState().start(files, files[0]!.path);
@@ -34,4 +77,26 @@ describe('independent review decisions', () => {
     expect(reviewKey({ ...files[0]!, size: 999 })).not.toBe(reviewKey(files[0]!));
     await store.getState().flush();
   });
+});
+
+it('keeps comparison, pins and undo inside the visible subset', async () => {
+  const keep = files.slice(0, 2);
+  const store = createReviewStore({ load: async () => ({ marks: Object.fromEntries(keep.map(f => [reviewKey(f), 'keep'])) }), save: async () => {} });
+  await store.getState().start(files, files[1]!.path);
+  const state = store.getState;
+  state().setFilter('keep');
+  state().setMode('compare');
+  state().pin();
+  expect(state().reference).toBe(files[1]!.path);
+  expect(state().current).toBe(files[0]!.path);
+  state().mark('reject');
+  expect(state().current).toBe(files[1]!.path);
+  expect(state().mode).toBe('single');
+  state().undoMark();
+  expect(state().current).toBe(files[0]!.path);
+  state().redoMark();
+  expect(state().current).toBe(files[1]!.path);
+  state().setMode('compare');
+  expect(state().mode).toBe('single');
+  await state().flush();
 });

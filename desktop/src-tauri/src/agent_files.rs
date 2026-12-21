@@ -103,7 +103,7 @@ pub fn serve() -> i32 {
     let store=SidecarStore{dir:root.join("Sidecars")}; let mut lease:Option<File>=None;
     for line in std::io::stdin().lock().lines() {
         let line=match line {Ok(s)=>s,Err(_)=>return 1};
-        if line.len()>2*1024*1024 {return 2}
+        if line.len()>64*1024*1024 {return 2}
         let q:Value=match serde_json::from_str(&line){Ok(v)=>v,Err(_)=>{println!("{{\"ok\":false,\"error\":\"Invalid JSON\"}}");continue}};
         let result=(||->Result<Value,String>{
             let method=q["method"].as_str().ok_or("Missing method")?; let p=&q["params"];
@@ -117,7 +117,9 @@ pub fn serve() -> i32 {
                 "sidecar_load"|"sidecar_save" => {
                     let path=PathBuf::from(p["path"].as_str().ok_or("Missing image path")?);
                     if !path.is_absolute()||!path.is_file()||(!files::is_image(&path)&&!crate::pairs::is_pair(&path)){return Err("An existing absolute image path is required".into())}
-                    if method=="sidecar_load" {Ok(store.load(&path).unwrap_or(Value::Null))}
+                    // Validate the existing record for direct CLI saves too.
+                    let existing = store.load(&path)?;
+                    if method=="sidecar_load" {Ok(existing.unwrap_or(Value::Null))}
                     else {let v=&p["value"];if !v.is_object(){return Err("Sidecar must be an object".into())}let dest=store.save(&path,v)?;
                         let journal=root.join("Agents/changed.json");
                         let prior=fs::read(&journal).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);

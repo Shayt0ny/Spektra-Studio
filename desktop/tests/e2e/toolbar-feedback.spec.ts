@@ -66,7 +66,7 @@ for (const layout of layouts) {
     });
     expect.soft(zoomText.lines, 'zoom percentage remains on one line').toBe(1);
     expect.soft(zoomText.fits, 'zoom percentage stays inside its pill').toBe(true);
-    await expect.soft(page.getByTestId('make-pair')).toHaveText(layout.chinese ? '双图拼接' : 'Pair photos');
+    await expect.soft(page.getByTestId('make-pair')).toHaveAccessibleName(layout.chinese ? '双图拼接' : 'Pair photos');
     await expect.soft(page.getByTestId('make-pair')).toHaveAttribute('title', layout.chinese ? /两张/ : /two/i);
 
     const covers = page.locator('[role="listbox"] img.cover');

@@ -32,3 +32,20 @@ describe('review resource lifetime', () => {
     expect(load).not.toHaveBeenCalled(); expect(late.bitmap.close).toHaveBeenCalledOnce(); expect(pool.status.bytes).toBe(0);
   });
 });
+
+it('unlinks abandoned offscreen work immediately, even while a decode is stalled', async () => {
+  const pool = new ReviewImagePool(), owner = new AbortController();
+  let finish!: (image: ReviewImage) => void;
+  const active = pool.acquire('raw', () => new Promise(resolve => { finish = resolve; }), owner.signal);
+  const offscreen = new AbortController(), load = vi.fn(async () => picture());
+  const pending = Array.from({ length: 100 }, (_, i) =>
+    pool.acquire('thumb' + i, load, offscreen.signal).catch(() => null));
+  offscreen.abort();
+  const queued = pool.status.queued;
+  finish(picture());
+  (await active).release();
+  await Promise.all(pending);
+  pool.dispose();
+  expect(queued).toBe(0);
+  expect(load).not.toHaveBeenCalled();
+});

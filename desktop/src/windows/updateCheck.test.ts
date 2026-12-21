@@ -1,11 +1,31 @@
 import { describe, expect, it, vi } from 'vitest';
 import { checkWindowsUpdate, RELEASE_API, selectWindowsRelease } from './updateCheck';
-const root = 'https://github.com/JamesQiu2005/SpektraLab/releases';
-const release = (tag = 'spektralab-v1.3.3', name = 'SpektraLab-windows-x64.zip') => ({ tag_name: tag,
+const root = 'https://github.com/Shayt0ny/Spektra-Studio/releases';
+const release = (tag = 'v1.3.3', name = 'Spektra-Studio-windows-x64.zip') => ({ tag_name: tag,
   html_url: `${root}/tag/${tag}`, draft: false, prerelease: false,
   assets: [{ name, browser_download_url: `${root}/download/${tag}/${name}`, size: 1234, state: 'uploaded' }] });
 
 describe('Windows release identification', () => {
+  it('accepts the owner repository plain v tags, reads package revisions and prefers the ZIP',()=>{
+    const r=release('v1.0.14','Spektra-Studio-1.0.14-win.1-Windows-x64.zip');
+    r.assets.unshift({name:'Spektra-Studio-1.0.14-win.1-Windows-x64-setup.exe',browser_download_url:`${root}/download/v1.0.14/setup.exe`,size:100,state:'uploaded'});
+    expect(selectWindowsRelease([r],'1.0.13-win.1')).toMatchObject({kind:'available',version:'1.0.14-win.1',downloadUrl:r.assets[1]!.browser_download_url});
+    expect(selectWindowsRelease([r],'1.0.14-win.1').kind).toBe('current');
+    const wrong=release('v1.0.14','Spektra-Studio-1.0.99-win.1-Windows-x64.zip');expect(selectWindowsRelease([wrong],'1.0.13-win.1').kind).toBe('unavailable');
+    const upstream=release('v1.0.15','Spektra-Studio-1.0.15-win.1-Windows-x64.zip');upstream.html_url='https://github.com/JamesQiu2005/SpektraLab/releases/tag/v1.0.15';expect(selectWindowsRelease([upstream],'1.0.13-win.1').kind).toBe('unavailable');
+  });
+  it('compares Studio revisions without offering the higher numbered upstream Mac/legacy product',()=>{
+    const studio=(n:number)=>release(`Spektra-Studio-1.0.0-win.${n}`,`Spektra-Studio-1.0.0-win.${n}-Windows-x64.zip`);
+    expect(selectWindowsRelease([release('spektralab-v9.0.0','SpektraLab-Windows-x64.zip')],'1.0.0-win.1').kind).toBe('unavailable');
+    expect(selectWindowsRelease([studio(1)],'1.0.0-win.1').kind).toBe('current');
+    expect(selectWindowsRelease([studio(2),studio(1)],'1.0.0-win.1')).toMatchObject({kind:'available',version:'1.0.0-win.2'});
+  });
+  it('keeps plain 1.1.0 in the Studio line rather than offering legacy 1.3.4',()=>{
+    const next=release('v1.1.1','Spektra-Studio-1.1.1-Windows-x64.zip');
+    const old=release('spektralab-v1.3.4','SpektraLab-1.3.4-Windows-x64.zip');
+    expect(selectWindowsRelease([old,next],'1.1.0')).toMatchObject({kind:'available',version:'1.1.1'});
+    expect(selectWindowsRelease([release('v1.1.0','Spektra-Studio-1.1.0-Windows-x64.zip')],'1.1.0').kind).toBe('current');
+  });
   it('does not turn a Mac release or an unsupported architecture into a Windows update', () => {
     for (const name of ['SpektraLab-1.3.3.dmg', 'SpektraLab-macos-arm64.zip', 'SpektraLab-windows-arm64.zip',
       'SpektraLab-windows.zip', 'SpektraLab-windows-x64-source.zip', 'source.zip'])

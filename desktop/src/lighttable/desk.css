@@ -71,3 +71,11 @@
 .lt-workspace.is-immersive .lt-desk-bar, .lt-workspace.is-immersive .lt-desk-help { display:none; }
 .lt-workspace.is-immersive .lt-film.is-current { outline:none; }
 .lt-workspace.is-immersive .lt-film-mark { display:none; }
+.lt-film.is-paper, .lt-desk-surface.is-realistic .lt-film.is-paper:not(.in-strip) { background:transparent;box-shadow:none; }
+.lt-film.is-paper .lt-film-image { background:#fff;opacity:1;mix-blend-mode:normal;box-shadow:0 1px 1px #0008,2px 4px 8px #0004; }
+.lt-film.is-paper.is-current { outline:none; }
+.lt-film.is-paper.is-current .lt-film-image { outline:2px solid #c38b27;outline-offset:4px; }
+.lt-workspace.is-immersive .lt-film.is-paper.is-current .lt-film-image { outline:none; }
+.lt-desk-control-group label { white-space:nowrap;flex-wrap:nowrap; }
+.lt-desk-bar .caption { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.lt-paper-light { padding-left:10px;border-left:1px solid var(--rule); }

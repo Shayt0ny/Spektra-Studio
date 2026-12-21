@@ -5,6 +5,7 @@ import {canvasGeometryFor,sourceGeometryFor,edgeEffective} from '@shared/filmEdg
 import {GEOMETRY_DEFAULT} from '@shared/geometry';
 import {sessionStore,canAutoAdjust,setAdjustments,beginGesture} from './session';
 import {host} from '../host/client';
+import {renderSeed} from '../host/renderSeed';
 import {tz} from '../i18n';
 export interface PendingAiProposal extends AiProposal{stamp:string}
 export function aiStamp():string{
@@ -17,7 +18,7 @@ export async function suggestGrade(provider:AiProvider,prompt:string):Promise<Pe
   const image=await host().renderView(s.engineSession!,'live',{
     adjustments:s.sidecar.adjustments,geometry:canvasGeometryFor(s.sidecar.params,s.sidecar.geometry,s.gate,s.sidecar.noFilm),
     source_geometry:sourceGeometryFor(s.sidecar.params,s.sidecar.geometry,s.gate,s.sidecar.noFilm)??GEOMETRY_DEFAULT,
-    ...(s.sidecar.noFilm?{no_film:true}:{}),display:'srgb',long_edge:512,generation:1_200_000_000,
+    ...(s.sidecar.noFilm?{no_film:true}:{}),...(s.selection?{stochastic_seed:renderSeed(s.selection)}:{}),display:'srgb',long_edge:512,generation:1_200_000_000,
   });
   let regions:AutoRegion[]|undefined;
   if(edgeEffective(s.sidecar.params.filmEdge,s.gate,s.sidecar.noFilm)){

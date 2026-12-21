@@ -171,6 +171,16 @@ Reinhard shoulder on lightness (identity below 70) and a chroma knee against
 the destination's `C_max`, hue preserved. The lightness half touches real
 highlights; changing it changes the picture.
 
+**Windows output policy (2026-11-11).** Desktop destination conversion shares
+`view::kOutputGamutPolicy`: chroma knee `[0.7, 0.995, 6]`, lightness off, for
+decoded-source display, mapped editor output and file/proof output on CPU/GPU.
+It preserves ordinary chroma before the target-gamut boundary roll-off. This
+override is after physical processing; the public engine's `[0, 1, 6]` default,
+measured materials, physical caches and unconverted RGBA16 remain unchanged.
+Proofing displays the quantised file without another chroma mapping; Cineon
+codes and the finished-code writer bypass this policy. Rebuilt host/resource
+fingerprints invalidate persisted display pictures without changing recipes.
+
 ---
 
 ## 4. Memory model
@@ -303,6 +313,34 @@ Costs, precisely:
 - **The interface scales** (`ui2.interfaceScale`); label columns scale with
   the type.
 
+**Windows panel layout (2026-11-14).** RAW, Pre-Dev and Post-Dev each remember
+their tool order. Drag a title or use its menu to move a tool; Layout offers
+solo panels, expand/collapse all and default order. These are workspace
+preferences only; reordering never changes processing order, photo recipes or
+history. The Film Exposure slider edits film compensation again (trap 30),
+while the measured/frozen pre-scene baseline remains a separate readout.
+The optional camera-preview reference measures cached current RAW samples
+against a proven embedded JPEG and explicitly freezes its EV into that baseline,
+preserving film compensation. Source/decode provenance is saved with undo;
+changing the decode marks it stale without silently replacing the gain.
+Exports use the frozen recipe. See `desktop/HOST-PROTOCOL.md` for refusal and
+source-identity rules.
+
+**Windows Studio workspace (2026-11-14).** The left resource rail now has
+Materials, Looks and History pages, with the same navigator fixed above them.
+The right rail retains RAW / Pre-Dev / Post-Dev as processing stages; its compact
+histogram stays above the scrolling tools. The canvas histogram is hidden while
+that graph is open and returns when the inspector is collapsed. Default tools
+put film exposure and finished-image exposure first in their respective stages;
+saved custom orders still win. Tooltips/details carry secondary explanations,
+while errors remain visible. Resource tab, tool order and solo mode are restored
+by Reset All Layout. Folder import uses the existing selection dialog with a
+remembered All / RAW-only scope; explicitly picked files retain their selection.
+The Focus photo button shares Ctrl+B's side-panel toggle and never edits a
+recipe. Material sliders use wrapping labels above their tracks so long English
+labels remain usable at the 1100×680 minimum window and 130% interface scale.
+UI details and verification: `WINDOWS_STUDIO_WORKSPACE_20261114.md`.
+
 ### 7.2 The two layers
 
 | | Layer 1 | Layer 2 |
@@ -330,6 +368,28 @@ rejecting every delta.**
   edge until the original lands — the `preview` badge — and `full` means the
   frame is on the canvas at its own size, at any zoom.
 
+**Windows refinement cancellation (2026-11-11).** The single selected native
+host gives each idle full-size editor request a unique `progress_id`. A new
+parameter gesture, edit, photo selection or RAW/crop transition cancels that
+request at native node/output checkpoints. The scheduler retains its occupied
+slot until the actual reply settles, then catches up with the latest edit.
+A cancellation request also rejects a late successful frame and its cache
+write, even when a gesture has not changed the recipe yet. Host restarts retire
+the old task/epoch without forwarding its token to the replacement process.
+Live gesture previews remain coalesced; cancellation does not introduce another
+host or change physical processing, output quality or the material data.
+
+**Windows RAW gesture timing (2026-11-11).** Held RAW controls update their
+numbers and draft recipe without starting decode, rendering or canonical
+refinement. Release applies one full-resolution snapshot, then displays its
+result; discrete typed/menu/reset edits retain their existing debounce.
+This covers white balance, RAW light, HSL, curves, colour wheels and histogram
+gestures. `rawDraftPending` keeps export/proof aware of the unapplied draft,
+while the control remains editable. One gesture creates one undo entry.
+Captured photo/session/host ownership rejects old pointer/release callbacks,
+and a previous native reply cannot process held values or overwrite the new
+draft. Post-Dev retains continuous coalesced gesture previews.
+
 45 MP, grain and glare off: a live reprint is 6.2 ms at 1600, 13.7 ms at 2560,
 121.7 ms at 8192.
 
@@ -343,6 +403,15 @@ rejecting every delta.**
   pending a redesign; the flag also stops sidecar masks reaching the kernel.
 
 ### 7.5 The colour chain, end to end
+
+**Windows 5219 experiment (2026-11-04).** The opt-in DiVERE-style density scan
+replaces the paper, emits ordinary working RGB and shares the gamut/output
+chain. Its colour step is calibrated on the complete model-derived scan at
+the stock's reference light, independently of the selected scene-light
+reconstruction. It does not copy a scanner's Status M matrix into printing
+density or change material resources. Details, synthetic diagnostics and
+limitations: `WINDOWS_5219_DIVERE.md`; wire: API-SPEC “5219 calibrated density-scan
+experiment”. Existing captures in `screenshots/` show the released interface.
 
 RFC-018. One working space, exactly one conversion per destination.
 
@@ -374,6 +443,116 @@ RFC-018. One working space, exactly one conversion per destination.
 
 ### 7.6 State: what lives where
 
+**Windows editing workflow (2026-11-05).** Per-photo automatic recipe/history
+persistence defaults on and has a General settings switch. Turning it off
+keeps subsequent edits in per-path session memory (including switching photos)
+without replacing disk recipes; a restart reads the existing saved version.
+Re-enabling schedules the current photo's save. The existing revision-conflict
+guard, close flush and atomic native writer remain in use. Ratings (0..5) and
+manual tags share the record-only local library across canvas, filmstrip,
+library and contact-sheet context menus; linked filters include rating.
+They are independent of the edit-memory switch and never rewrite originals.
+Settings Clipboard adds an explicit Post-Dev colour group, excluding spatial
+masks, instant handwriting and framing. Optional residual cast correction and
+the corrected native RAW/scan tone chain are specified in
+`desktop/HOST-PROTOCOL.md`; the 5219 inversion trial remains separate.
+Validation and compatibility notes: `WINDOWS_EDITING_WORKFLOW.md`.
+
+**Windows decode scheduling (2026-11-03).** RAW lens correction and camera
+white balance use one re-decode at a time. Edits made during that request
+replace the wanted decode; obsolete replies cannot publish metadata or
+source pixels. Source and film previews resume after the latest successful
+decode. A failed decode retains its error and previous source; further film
+edits may reprint that input but cannot write a display cache under the
+rejected decode recipe. Automatic Lensfun matching and an imported Adobe RAW
+LCP are explicit source choices, shared by the RAW and Pre-Dev controls.
+Removing a library LCP leaves a photograph's frozen calibration intact.
+Slider pointer moves coalesce to one update per animation frame and release
+flushes the final pointer position. This changes scheduling, not render math.
+
+**Windows material shortcuts and tutorial (2026-11-03).** A collapsed left-rail
+section offers built-in film/print pairs and up to 32 named local combinations.
+Each saves only material IDs and the print/scan/DI stage, applies through the
+session as one undoable edit, and preserves RAW, exposure, effects and grading.
+The offline bilingual tutorial is a lazy-loaded read-only dialog, with materials
+and settings pages, search and manufacturer reference links. Its store is separate
+from photographic history; keyboard and native-menu photo actions are blocked
+while it is open. The Tutorial menu follows Help, with a header shortcut too.
+Imported LCP focal interpolation evaluates each endpoint in its own normalization
+before blending coordinates/falloff; long-zoom polynomial coefficient size alone
+does not imply invalid mapping. Host crop and gain guards still apply.
+
+**Windows adaptive scene fit (source work, 2026-11-03).** The explicit Pre-Dev
+action measures the current scene and medium, calculates an exposure shift and
+fits only actual overflow using existing scene-placement math. Keep-exposure mode
+preserves intentional lighting. It preserves RAW, stocks, effects and Post-Dev;
+no input classifier or new shader participates. The candidate is computed locally
+from a read-only probe, stamped against source/edits, and committed as one undo.
+Repeat application is bounded/idempotent; unsupported/flat/unreachable cases retain
+edits. See `WINDOWS_ADAPTIVE_SCENE.md`. This work is not packaged until requested.
+
+**Windows physical edge/date restoration (source work, 2026-11-03).** The
+1.0.6 desktop-only neutral decoration pass is withdrawn. Film-edge markings and
+date/data imprints again enter as exposure before film development, matching
+1.0.5 and the original `overscan.metal` stage order. Gate penumbra and
+scene-dependent gate flare remain active. The developed print goes through
+Layer 2 and the shared view/proof/export output path; there is no decoration
+alpha composite or second neutral print cache. Custom date/time glyphs and
+controls, compensated FP32 and grain-chroma repairs remain. See
+`WINDOWS_PHYSICAL_EDGE_RESTORE.md`; no release package has been made.
+
+**Windows material studies (2026-11-03, source work).** Seven explicitly
+provisional profiles live in `engine/resources_research/`, with an offline
+generator, source hashes, named proxies and calibration limits. Existing material
+files are not replaced. Desktop selectors add a separate test group, red TEST
+badges and a Shayt0ny/unofficial-test notice below the selected material; the
+collapsed studies panel also offers controlled trial recipes. Instant profiles
+use `support: integral_reflection`: effective reflection-density studies through
+the existing positive-film spectral path, always with `scan_film` and without a
+second print/DI, roll-film edge or date back. Native live updates reject
+incompatible stages before mutation. No new grain or reagent-diffusion model.
+Instant cards have an independent Windows output stage after photo geometry:
+published overall/window sizes, per-format photo focus/zoom/turn/mirror,
+neutral opaque paper with procedural surface/edge/window relief and
+bounded millimetre handwriting. CPU rasterization covers only the ink ROI;
+one Vulkan pass composes paper and linear-ProPhoto ink before final resize /
+output conversion. Photo-only crop and tone analysis bypass that object.
+The browser displays complete cards with identity geometry and maps local
+mask editing back through the physical image window. Lighttable reuses frozen
+recipes/pictures and lights paper from the front independently of its lamp;
+loupe and saved files carry the same handwriting. Interface adds one paper
+section and lazy composition/writing dialogs; gestures are local rAF/cached Canvas2D until
+Save, one undo step. This does not claim calibrated paper gloss or metallic
+BRDF. Contract and numerical bounds: desktop/HOST-PROTOCOL.md.
+See `WINDOWS_MATERIAL_STUDIES.md`; the first seven studies shipped in Windows
+1.0.9-win.1. Subsequent framing/surface work and Ortho Plus 80 / Velvia 50 /
+Delta 3200 studies shipped in Windows 1.0.10-win.1.
+Warmtone / ART 300 and the paired trial shortcut were subsequently removed
+at the user's request. Known retired recipe IDs recover to a compatible paper;
+the current catalogue has eight studies. Resource staging removes stale files.
+
+Windows 1.0.11 adds per-format `adjustments.instantOutput`: optional
+border removal, image-detail limit and historical T-600 MTF. The default is
+identity; the selected image window is area-integrated/filtered in linear
+ProPhoto at bounded resolution, then the original-resolution paper and ink
+are composited. Hidden-border views still bake framing and remain reflective
+on the lighttable; margin ink stays saved. This work is not in the existing
+1.0.10 archives. See `WINDOWS_INSTANT_DETAIL.md` and HOST-PROTOCOL.md.
+Five added non-instant films also expose optional per-stock `materialDetail`.
+Only Double-X / Velvia 50 have signed MTF chart fits; the others have manual
+detail limits. The engine supplies current-tier negative-plane mm/pixel even
+on cached renders. Paper / film scales are separate, source profiles stay
+unchanged, and absent settings use the original path. Signed output fits do
+not recover the complete emulsion/camera/scanner chain.
+
+The same release separately corrects C/Y dye-chart transcription errors in
+the provisional Instax profile and the historical T-600 profile borrowing its
+dye proxy. Their H-D dye concentrations are recomputed from the same original
+channel-density readings. This is an intentional material-data correction,
+independent of the opt-in spatial processing; the other 40 profiles are
+unchanged. Neither paper white nor Polaroid colour is fully calibrated.
+Evidence and limits: `WINDOWS_INSTANT_COLOUR_AUDIT.md`.
+
 | what | where | survives |
 |---|---|---|
 | a frame's edits (params, adjustments, geometry, state) | one sidecar per frame in `~/Library/Application Support/SpektraLab/Sidecars/`, named `<file>-<sha256(path)[:16]>.spektra.json`; a moved or renamed file is recognised by a stored fingerprint. Old sidecars beside the image are migrated there on first read | everything |
@@ -402,7 +581,145 @@ the navigator broke while every suite was green (§9).
 `ThumbnailCache` holds the **uncropped** print thumbnail on purpose; each
 surface applies the geometry itself.
 
+**Windows independent Lighttable (`desktop/src/lighttable/`).** Entry defaults
+to `FilmDesk`: a display-only physical lightbox, with up to twelve film pieces
+per tray, camera thumbnails, and a 2048 px loupe. Preview source is shown in
+the foldable table-tools area, never over photograph pixels. First-use developed
+preview requires positively identified memory/CPU/GPU capacity; unknown or low
+capacity defaults to camera previews. Explicit choices persist separately.
+The selected developed view uses the frozen recipe through the
+existing private proof renderer, including masks, crop, turn and flip. Only
+the selected piece requests that render; the loupe shares its image lease.
+Table placement rotation is an extra view transform, with inverse hit testing
+for the loupe; quarter turns and optional scatter tilts share the same angle,
+bounds and occlusion test. Scatter is a bounded, one-shot layout calculation;
+there is no physics loop. It never changes photo geometry. Lamp brightness and decorative
+film edges never enter rendered/exported pixels. `preview.ts` shares leases
+with the other review modes; `ReviewImagePool` serializes producers, cancels
+offscreen requests and trims idle images to its 64 MiB target. `desk.ts` bounds
+local layout preferences to eight trays. Review marks and layouts are separate
+from editor history, sidecars and file output. See `WINDOWS_LIGHTTABLE_DESK.md`.
+Film pieces can be independent, joined into strips or mixed. Strip geometry
+lives in local desk state; dragging moves the entire unit and splitting leaves
+visible gaps. Ctrl-selection joins chosen pieces without changing image recipes.
+Drag updates are coalesced to animation frames, while developed selection waits
+until the drag ends. Camera previews remain visible during development and after
+a failed developed request. Lighting is a neutral-white static diffuser with
+edge falloff and contact shadows, with no full-scene lighting loop.
+The Windows Apple Graphite theme uses opaque graphite inspector groups, cool-blue
+control emphasis, and a separate application navigation header. Its neutral
+photo surround is display-only; it never enters image or export pixels. RAW,
+Pre-Dev and Post-Dev keep their processing stages despite the inspector layout.
+Lightbox diffusion and falloff are static CSS backgrounds below the photos;
+neither the theme nor lighting backgrounds enter native rendered pixels.
+
 ### 7.8 Export
+
+**Current Windows branch (2026-11-10).** One application asks for GPU or CPU
+on every launch and starts only the chosen native host. Settings switches
+save edits and stop/reap the old host before starting the other. Previews,
+proofs and files share the selected host and its session/cache; GPU startup
+failure falls back serially to native CPU FP64. CPU retains the original
+physical node order, with the 65³ print approximation compiled out by default.
+Both choices retain the shared desktop grain-chroma output repair. Independent
+optical diffusion is off by default and acts before film development; silver
+paper grades use existing filter/exposure packs. New-photo defaults, capture
+information and app-only photo removal are documented in
+`WINDOWS_UNIFIED_RENDERING_20261110.md`. The hybrid and edition descriptions
+below are historical records, superseded by this policy.
+
+**Windows optional hybrid rendering (2026-11-09).** `hybrid` keeps the primary
+GPU host available for interactive requests and starts a separate native CPU
+FP64 host lazily for full-tier refinement and file jobs. GPU and CPU sessions
+and caches never cross processes. A CPU result replaces the displayed frame
+only if selection, recipe generation, host epoch and requested display size
+still match; the navigator/histogram read that adopted frame, and the selected
+filmstrip thumbnail is refreshed from the CPU source. Hybrid displayed frames
+are not persisted under GPU display-cache identities. Edits cancel obsolete
+CPU work at native node/chunk boundaries. File requests freeze source/decode,
+params and view processing before queuing, prefer CPU cache reuse when the
+source matches, and always execute on CPU. Unknown/insufficient available RAM
+defers optional refinement, not explicit file output. A per-source optional
+stochastic seed stabilizes glare without changing material data or arithmetic.
+The ordinary default remains On; the separate `hybrid-default` validation
+build defaults to Hybrid. Details: `WINDOWS_HYBRID_RENDERING_20261109.md`.
+
+The subsequent user-authorized 65³ experiment is opt-in only via
+`SPEKTRAFILM_CPU_PRINT_LUT=65`. It approximates negative density -> scan XYZ,
+then retains glare, gamut/spatial/output nodes in their existing order. Cubic
+lookup is bounded by the actual negative; incompatible spatial/DI paths fall
+back to precise computation. It is advertised as an experimental approximation,
+including in display-cache device identity. No measured profile is changed.
+Default CPU remains precise. Scope, measurements and limits are in
+`WINDOWS_CPU_PRINT_LUT65_20261109.md`.
+
+**Windows CPU edition (2026-11-09).** A separate Tauri `cpu-only` build pins
+host launch and output to native CPU FP64; the normal build's default GPU
+policy is unchanged. It uses the same existing film/print/scan nodes and
+double intermediates. The optimization is bounded, cost-aware scheduling:
+independent IIR lines are scheduled by line length rather than mistaken for
+single cheap pixels, and larger CPUs are no longer capped at eight workers.
+Each line retains its recurrence/pass order and every pixel retains its
+arithmetic. No spektralionkk 65³ print LUT or prior draft LUT replaces the
+physical calculation. The pinned upstream, deterministic stage checks,
+stochastic limitations and real-photo timing scope are recorded in
+`WINDOWS_CPU_PIPELINE_20261109.md`.
+
+**Windows style/history/analysis integration (2026-11-09).** The style library
+stores bounded version-1 reusable groups independently of photo sidecars.
+Material combinations change the existing film/paper fields; looks change
+only captured groups. Capture WB, crop, local masks and handwriting are not
+part of a style. Visible style cards request private 64..512 px native source
+forks through `render_style_preview`, not the editor's mutable render session.
+Generation/source/decode/edit keys reject stale replies; thumbnails are
+browsing feedback, never file proofs. XMP/lrtemplate imports report mapped,
+approximate and unsupported fields before saving a style. Creative `.cube`
+tables are embedded encoded-sRGB Layer 2 data, with one native implementation
+for preview/proof/export. Physical profiles remain unchanged.
+
+The Windows histogram samples the transformed displayed output, including
+film edges, in the selected display space. In the RAW tab its five drag
+regions update the existing pre-film RAW tone fields; in Post-Dev they update
+Layer 2. One drag is one undoable gesture. Display clipping overlays never
+enter output readback/files and do not claim sensor-mosaic clipping detection.
+Photo history version 2 reads version 1, adds action names and twelve bounded
+named snapshots, and stays outside portable recipes/render identity.
+Pick/reject/clear flags share canonical library metadata, independently of
+multi-selection, stars, colour tags and editing history.
+
+The generated-chart diagnostic calls `self_test` on private tiny sessions,
+checks native CPU and the currently selected GPU, and writes/reads owned
+temporary PNG/TIFF files. It never opens a user's photograph.
+
+**Windows 1.1.0 GPU revision.** GPU acceleration defaults to On; explicit
+Off/Auto settings persist. CPU binary64 prepares material curves, colour
+transforms and setup tables; Automatic/On use GPU FP32 for image processing
+in previews and full-resolution exports/proofs. They share the selected host
+and its decode/negative caches. The previous FP64 package forced CPU exports;
+GPU arithmetic is not claimed to equal full-chain FP64. Off or GPU startup
+failure uses native C++ binary64 for image processing;
+typed chunked residency preserves double negatives across frame switches.
+The preserved first 1.1.0 packages used FP32 Mesa software Vulkan instead.
+Automatic/Off/On displays the actual processor. Frozen export recipes retain
+the selected host's session ID. A developer CPU-physical/GPU-output path can
+cross the existing RGBA16 print boundary once, leaving physical doubles
+unchanged. The AMD RGBA8 display workaround remains. The macOS and Linux
+paths are unaffected. Precision, original-source comparison, packaging and
+validation limits: `WINDOWS_CPU_FP64.md`, `desktop/HOST-PROTOCOL.md`.
+
+**Windows subsequent RAW feedback work.** The host may retain one bounded
+immutable full decode plus its reduced interaction base (768 MiB combined),
+before camera-profile/RAW-tone processing. Tone-only edits reuse it; source
+identity and all lower-level decode settings participate in the key. A
+temporary source carries separate actual/native dimensions for spatial
+effects, is never accepted as full engine input, and is promoted before
+full/source-sensitive/file operations. Canonical processing retains the
+original full-resolution operation order. The UI's decode-busy state ends at
+the matching canvas draw, with host/decode generations rejecting old replies.
+Display-cache reads/writes have bounded scheduling; pixel I/O is outside the
+cache commit lock and a family/LRU index replaces repeated directory scans.
+This work ships separately in Windows 1.0.12; existing 1.0.11 archives stay unchanged. Wire and tests:
+`desktop/HOST-PROTOCOL.md`, `WINDOWS_RAW_PREVIEW_FEEDBACK.md`.
 
 - **A recipe** is format, depth, colour space, long edge, naming and folder
   (`ExportRecipe`). The export page proves the file at its own resolution
@@ -415,6 +732,15 @@ surface applies the geometry itself.
   so while `Session.batchExporting` is set every person's way of changing the
   open frame or the picked set is a no-op, the editor takes no hits, and agent
   tools that touch a frame are refused. `select` itself is the run's own door.
+- **Windows background browsing (2026-11-09).** A window-level task store
+  keeps frozen serial exports, progress, cancellation and outcomes alive while
+  the export page is hidden. Library/Lighttable may open in read-only mode:
+  only cached image blobs are used, without render/probe/sidecar work or
+  photo-metadata writes. Missing cached images remain unavailable. Review
+  stays read-only until closed/reopened; the task widget is also mounted inside
+  its modal so Details/Stop remain operable. Editor changes, imports and window
+  close remain protected by the existing batch/workspace lease. Concurrent
+  editing and independently owned export sessions are future work.
 - **Stop** cancels between frames; a frame being written is finished whole.
 - **Files land whole.** `Exporter.write` finalises to a hidden
   `.<name>.partial-*` and moves it into place, so a crash never leaves a
@@ -594,6 +920,18 @@ concern: a `print` edit reuses the negative, a `shoot` edit must not.
 All seven harnesses drive the shipping binary through `spk_ctypes.py` against
 the upstream Python oracle.
 
+The Windows opt-in `grain_model=film` experiment is independent of that
+oracle. It lays physical-coordinate cloud tiles at the film-density seam,
+integrates transmittance over each pixel footprint, and preserves a private
+session coating across tiers. Standard remains the default. Its local Vulkan
+gate covers tone, skew, neighbour correlation, resolution, model switching
+and bypasses; see `WINDOWS_FILM_GRAIN_EXPERIMENT.md`. No material arrays or
+baked resources change, and this is not a new Python/Metal parity claim.
+Its desktop chroma finish uses a wider color-only footprint for correlated
+dye clouds, preserving each pixel's encoded working-space luminance. The
+Standard finish is unchanged; pair layers finish before composition. This
+is output appearance, not a change to the film's density distribution.
+
 | harness | holds | result |
 |---|---|---|
 | `parity_setup.py` | 227 setup quantities | 0 failed, 86 bit-exact |
@@ -704,3 +1042,24 @@ engine/tests/         parity harnesses (§8.6), gpu_smoke, check_math_guard.sh
   `CAMetalLayer`; `Tools/capture-live.sh` photographs the real window and is
   the only capture that proves the canvas draws. Neither sees a stall; the
   canvas log (`SPEKTRAFILM_CANVAS_LOG=1`) does.
+
+
+### Windows upstream additions (2026-11-22)
+
+The fixed upstream 360db893 feature set adds 96 product film profiles and
+portable Vulkan/CPU64 nodes for recovered negative hue, qualified minilab
+printing, four named diffusion families, lens aberrations, light-leak types
+and seeds, scene curves/masks and cine film gates. Film profile arrays remain
+material data. UI physical extensions negotiate with upstream_20261122;
+old recipes keep optical printing unless the new look is explicitly enabled.
+
+Source-anchored masks and negative PNG signatures enter before film exposure
+and spectral reconstruction. Finished PNG signatures enter the common view
+after crop/instant-paper layout and resize, before output colour conversion.
+The same processed frame feeds canvas, navigator, thumbnails, proof and export.
+Embedded assets survive sidecar save, explicit clipboard copying and frozen
+batch snapshots. Full engine wire and bounded asset contracts are API-SPEC §21.
+Favorites are local picker preferences and never alter a photo recipe.
+RAW and finish exposure/temperature/tint/curves can each be copied separately.
+
+Windows validation and provenance: WINDOWS_UPSTREAM_PARITY_20261122.md.

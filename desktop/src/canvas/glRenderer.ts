@@ -85,14 +85,17 @@ uniform vec2 cCosSin;
 
 uniform int uCompare;        // 0 off, 1 split, 2 original only
 uniform float uSplit;
+uniform int uClipping;       // display-only: shadow bit 1, highlight bit 2
 
 // layer 2
 uniform bool lEnabled;
 uniform vec3 lWb;
+uniform vec3 lCastGain;
 uniform float lExposure;
 uniform float lContrast;
 uniform float lBrightness;
 uniform float lSaturation;
+uniform float lVibrance;
 uniform float lHighlights;
 uniform float lShadows;
 uniform float lBlack;
@@ -178,15 +181,30 @@ float curve(float x, int row) {
 vec3 layer2(vec3 c, vec2 suv) {
   if (!lEnabled) return c;
   c *= lWb;
-  if (lExposure != 1.0) c = pow(pow(max(c, 0.0), vec3(2.2)) * lExposure, vec3(1.0 / 2.2));
-  if (lContrast != 0.0) { float k = 1.0 + lContrast * 1.2; c = (c - lMidGrey) * k + lMidGrey; }
+  if (lExposure != 1.0) {
+    vec3 linear=mix(c/12.92,pow((max(c,0.0)+.055)/1.055,vec3(2.4)),greaterThan(c,vec3(.04045)))*lExposure;
+    c=mix(linear*12.92,1.055*pow(max(linear,0.0),vec3(1.0/2.4))-.055,greaterThan(linear,vec3(.0031308)));
+  }
+  if (lContrast != 0.0) {
+    float y=luma(c),k=exp2(lContrast*1.5),mid=lMidGrey;
+    if(y>0.0&&y<1.0)c*=(y<=mid?mid*pow(y/mid,k):1.0-(1.0-mid)*pow((1.0-y)/(1.0-mid),k))/y;
+  }
   if (lBrightness != 0.0) c = pow(max(c, 0.0), vec3(1.0 / (1.0 + lBrightness * 0.8)));
-  float l = tonePosition(luma(c), lMidGrey);
-  if (lShadows != 0.0) { float w = (1.0 - l); w = w * w; c += lShadows * 0.25 * w * (1.0 - c); }
-  if (lHighlights != 0.0) { float w = l * l; c += lHighlights * 0.25 * w * (lHighlights > 0.0 ? (1.0 - c) : c); }
-  c = (c - lBlack) / max(1.0 - lBlack - lWhite, 0.05);
+  float l=luma(c);
+  if(l>0.0&&l<1.0&&(lShadows!=0.0||lHighlights!=0.0)) {
+    float mid=lMidGrey;bool shadow=l<mid;
+    float z=shadow?l/mid:(1.0-l)/(1.0-mid),a=shadow?lShadows:lHighlights;
+    float k=a*(shadow?(a>=0.0?1.5:.9):(a>=0.0?.9:1.5));
+    c*=(shadow?mid*(z+k*z*(1.0-z)*(1.0-z)):1.0-(1.0-mid)*(z-k*z*(1.0-z)*(1.0-z)))/l;
+  }
+  if(lBlack!=0.0||lWhite!=0.0) {
+    l=luma(c);float target=l-lBlack*.2*(1.0-smoothstep(0.0,.4,l))+lWhite*.2*smoothstep(.55,1.0,l);
+    c=l>1e-12?c*(target/l):c+(target-l);
+  }
   l = luma(c);
-  c = l + (c - l) * lSaturation;
+  float hi=max(c.r,max(c.g,c.b)),lo=min(c.r,min(c.g,c.b));
+  float chroma=hi>1e-6?clamp((hi-lo)/hi,0.0,1.0):0.0;
+  c = l + (c - l) * lSaturation*(1.0+lVibrance*.75*(1.0-chroma)*(1.0-chroma));
   float ls = clamp(tonePosition(l, lMidGrey), 0.0, 1.0);
   float wS = (1.0 - ls) * (1.0 - ls);
   float wH = ls * ls;
@@ -201,6 +219,14 @@ vec3 layer2(vec3 c, vec2 suv) {
     c = clamp(c, 0.0, 1.0);
     c = vec3(curve(c.r, 0), curve(c.g, 0), curve(c.b, 0));
     c = vec3(curve(c.r, 2), curve(c.g, 3), curve(c.b, 4));
+  }
+  if(any(notEqual(lCastGain,vec3(1)))) {
+    vec3 linear=mix(c/12.92,pow((max(c,0.0)+.055)/1.055,vec3(2.4)),greaterThan(c,vec3(.04045)));
+    const mat3 toPhoto=mat3(.5293459,.0983743,.0168832,.3300728,.8734616,.1176725,.1405813,.0281641,.8654443);
+    vec3 photo=toPhoto*linear,corrected=photo*lCastGain;
+    float y=dot(photo,vec3(.28804,.711874,.000086)),outY=dot(corrected,vec3(.28804,.711874,.000086));
+    linear=inverse(toPhoto)*(corrected*(outY>1e-12?y/outY:1.0));
+    c=mix(linear*12.92,1.055*pow(max(linear,0.0),vec3(1.0/2.4))-.055,greaterThan(linear,vec3(.0031308)));
   }
   if (lVignetteAmount != 0.0) {
     vec2 p = suv - 0.5;
@@ -257,6 +283,11 @@ void main() {
   } else {
     c = vec3(uSurround);
   }
+  if (uClipping != 0) {
+    float top = max(c.r, max(c.g, c.b));
+    if ((uClipping & 2) != 0 && top >= 1.0) c = vec3(1.0, 0.05, 0.05);
+    else if ((uClipping & 1) != 0 && top <= 0.0) c = vec3(0.05, 0.2, 1.0);
+  }
   if (uEditingCrop && !insideCrop(suv)) c *= 0.4;
   outColor = vec4(c, 1.0);
 }`;
@@ -277,6 +308,8 @@ export interface DrawState {
   compare: 0 | 1 | 2;
   split: number;
   surround: number;
+  /** Display overlay only; forced off for every offscreen output readback. */
+  clipping?: 0 | 1 | 2 | 3;
 }
 
 export class GLRenderer {
@@ -302,6 +335,8 @@ export class GLRenderer {
   private fbo: WebGLFramebuffer | null = null;
   private fboTex: WebGLTexture | null = null;
   private fboSize = { width: 0, height: 0 };
+  private bindingRevision=0;
+  private boundState:{state:DrawState;revision:number;offscreen:boolean;space:DisplaySpace}|null=null;
   readonly maxTexture: number;
 
   constructor(canvas: HTMLCanvasElement | OffscreenCanvas, textureLimit = Infinity) {
@@ -407,11 +442,13 @@ export class GLRenderer {
   }
 
   setImage(img: RgbaImage | null) {
+    this.bindingRevision++;
     this.hasImage = this.upload(this.image, this.image16, img);
     this.imageWide = img?.format === 'rgba16';
     this.imageInfo = img;
   }
   setOriginal(img: RgbaImage | null) {
+    this.bindingRevision++;
     this.hasOriginal = this.upload(this.original, this.original16, img);
     this.originalWide = img?.format === 'rgba16';
     this.originalSpace = previewSpace(img?.colorSpace);
@@ -482,7 +519,18 @@ export class GLRenderer {
 
   private bind(s: DrawState, offscreen: boolean) {
     const gl = this.gl;
+    const previous=this.boundState,p=previous?.state;
+    // Geometry/grade snapshots are immutable. Pan/zoom only changes these
+    // three viewport uniforms; texture uploads and offscreen draws invalidate.
+    const reuse=previous&&p&&previous.revision===this.bindingRevision&&previous.space===this.displaySpace&&previous.offscreen===offscreen
+      &&p.display===s.display&&p.editingCrop===s.editingCrop&&p.adjustments===s.adjustments&&p.sourceSize.width===s.sourceSize.width&&p.sourceSize.height===s.sourceSize.height
+      &&p.compare===s.compare&&p.split===s.split&&p.surround===s.surround&&p.clipping===s.clipping;
     gl.useProgram(this.program);
+    gl.uniform2f(this.u('uViewport'),s.viewport.width,s.viewport.height);
+    gl.uniform2f(this.u('uOffset'),s.offset.x,s.offset.y);
+    gl.uniform2f(this.u('uOutSize'),s.outSize.width,s.outSize.height);
+    if(reuse)return;
+    this.boundState={state:s,revision:this.bindingRevision,offscreen,space:this.displaySpace};
     this.setCurves(s.adjustments);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.image);
@@ -508,6 +556,7 @@ export class GLRenderer {
     gl.uniform2f(this.u('uOffset'), s.offset.x, s.offset.y);
     gl.uniform2f(this.u('uOutSize'), s.outSize.width, s.outSize.height);
     gl.uniform1i(this.u('uOffscreen'), offscreen ? 1 : 0);
+    gl.uniform1i(this.u('uClipping'), offscreen ? 0 : s.clipping ?? 0);
     gl.uniform1f(this.u('uSurround'), s.surround);
     this.setGeometry('g', uniform(s.display, s.sourceSize));
     const crop = s.editingCrop ? uniform(s.editingCrop, s.sourceSize) : uniform(GEOMETRY_DEFAULT, s.sourceSize);
@@ -520,10 +569,12 @@ export class GLRenderer {
     const l = layer2Uniforms(s.adjustments, SRGB_MID_GREY);
     gl.uniform1i(this.u('lEnabled'), l.enabled ? 1 : 0);
     gl.uniform3f(this.u('lWb'), ...l.wbGain);
+    gl.uniform3f(this.u('lCastGain'), ...l.castGain);
     gl.uniform1f(this.u('lExposure'), l.exposureGain);
     gl.uniform1f(this.u('lContrast'), l.contrast);
     gl.uniform1f(this.u('lBrightness'), l.brightness);
     gl.uniform1f(this.u('lSaturation'), l.saturation);
+    gl.uniform1f(this.u('lVibrance'), l.vibrance);
     gl.uniform1f(this.u('lHighlights'), l.highlights);
     gl.uniform1f(this.u('lShadows'), l.shadows);
     gl.uniform1f(this.u('lBlack'), l.blackPoint);
@@ -557,6 +608,7 @@ export class GLRenderer {
     if (!this.hasImage && !(s.compare === 2 && this.hasOriginal)) return null;
     const gl = this.gl;
     if (!this.fbo || this.fboSize.width !== width || this.fboSize.height !== height) {
+      this.boundState=null;
       if (this.fbo) gl.deleteFramebuffer(this.fbo);
       if (this.fboTex) gl.deleteTexture(this.fboTex);
       this.fboTex = this.texture(gl.NEAREST);

@@ -5,8 +5,21 @@ import { StockCatalog } from '../src/shared/stocks';
 import { checkTool,mcp,tools } from './tools';
 import { parse } from './cli';
 import { renderPreferences, RENDER_PREFERENCES_DEFAULT } from '../src/shared/renderPreferences';
+import { parseCube } from '../src/shared/creativeLut';
 const catalog=new StockCatalog([{id:'film',name:'Film',stage:'filming',use:'still',hasPreviewLUT:false},{id:'paper',name:'Paper',stage:'printing',use:'still',hasPreviewLUT:false}]);
 describe('Agent edit contract',()=>{
+  it('refuses unknown optical enums before saving the recipe',()=>{
+    expect(()=>validate({params:{extensions:{leak_kind:'unknown'}}},catalog)).toThrow();
+    expect(()=>validate({params:{extensions:{diffusion_filter_family:'unknown'}}},catalog)).toThrow();
+    expect(()=>validate({params:{extensions:{leak_kind:'spot',diffusion_filter_family:'cinebloom'}}},catalog)).not.toThrow();
+  });
+  it('validates portable creative LUTs as one complete bounded value',()=>{
+    const creativeLut=parseCube('LUT_1D_SIZE 2\n0 0 1\n0 0 1');
+    expect(validate({adjustments:{creativeLut}},catalog)).toEqual(['adjustments.creativeLut']);
+    expect(()=>validate({adjustments:{creativeLut:{amount:50}}},catalog)).toThrow(Refused);
+    expect(()=>validate({adjustments:{creativeLut:{...creativeLut,table:[0]}}},catalog)).toThrow(Refused);
+    expect(validate({adjustments:{creativeLut:null}},catalog)).toEqual(['adjustments.creativeLut']);
+  });
   it('lists every stored leaf, including explicitly read-only derived fields',()=>{
     const paths=new Set(fields(catalog).map(f=>f.path));
     function walk(v:unknown,p:string){if(paths.has(p))return;if(v&&typeof v==='object'&&!Array.isArray(v)){for(const[k,x]of Object.entries(v))walk(x,p?`${p}.${k}`:k)}else throw new Error('Missing schema: '+p)}

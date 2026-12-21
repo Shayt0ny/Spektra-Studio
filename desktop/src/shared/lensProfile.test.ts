@@ -14,6 +14,10 @@ it('reads Adobe Photoshop namespace and preserves calibrated centres and distort
 it('rejects entities, missing calibration and non-finite numbers', () => {
   for (const bad of ['<!DOCTYPE x>' + xml, xml.replace('0.1', 'NaN'), xml.replaceAll('PerspectiveModel', 'UnknownModel')]) expect(() => parseLcp('fixture.lcp', bad)).toThrow();
 });
+it('accepts large normalized polynomial coefficients from long-zoom calibration', () => {
+  const zoom = xml.replace('c:VignetteModelParam1="-0.1"', 'c:VignetteModelParam1="-0.1" c:VignetteModelParam3="-39999260.985144"');
+  expect(parseLcp('long-zoom.lcp', zoom).calibration.entries[0]?.vignette?.k[2]).toBe(-39999260.985144);
+});
 it('freezes the imported calibration into this photo and its decode/export wire', () => {
   const sidecar = newSidecar(), profile = parseLcp('fixture.lcp', xml);
   sidecar.decode = { ...sidecar.decode, lensCorrection: true, lensProfile: profile.calibration };

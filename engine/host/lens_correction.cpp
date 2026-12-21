@@ -145,13 +145,11 @@ LcpModel lcp_model(const spk::Json& j,double focal,double crop,uint32_t w,uint32
     m.cx=lcp_number(j,"cx",.5,0,1)*w;m.cy=lcp_number(j,"cy",.5,0,1)*h;
     m.scale=lcp_number(j,"scale",1,.01,100);
     const auto& k=j.at("k");if(!k.is_array()||k.items().size()!=5)throw std::runtime_error("invalid LCP coefficients");
-    for(size_t i=0;i<5;++i){const auto& v=k.items()[i];if(!v.is_number()||!std::isfinite(v.as_double())||std::abs(v.as_double())>1000)throw std::runtime_error("invalid LCP coefficient");m.k[i]=v.as_double();}
+    // The normalized radius can be tiny on long zooms, so a large k by itself
+    // is not an invalid calibration. Evaluated crop coordinates and falloff
+    // still pass finite/range guards before any image is published.
+    for(size_t i=0;i<5;++i){const auto& v=k.items()[i];if(!v.is_number()||!std::isfinite(v.as_double())||std::abs(v.as_double())>1e9)throw std::runtime_error("invalid LCP coefficient");m.k[i]=v.as_double();}
     return m;
-}
-LcpModel blend(const LcpModel& a,const LcpModel& b,double t) {
-    auto mix=[&](double x,double y){return x+(y-x)*t;};LcpModel m;
-    m.fx=mix(a.fx,b.fx);m.fy=mix(a.fy,b.fy);m.cx=mix(a.cx,b.cx);m.cy=mix(a.cy,b.cy);m.scale=mix(a.scale,b.scale);
-    for(size_t i=0;i<5;++i)m.k[i]=mix(a.k[i],b.k[i]);return m;
 }
 std::array<double,2> lcp_map(const LcpModel& m,double x,double y,bool fisheye=false) {
     const double dx=x-m.cx,dy=y-m.cy;
@@ -188,26 +186,33 @@ bool correct_lcp(FloatImage& image,Probe& probe,const spk::Json& profile) {
     auto hi=best.lower_bound(focal);if(hi==best.end())hi=std::prev(best.end());
     auto lo=hi;if(hi->first>focal&&hi!=best.begin())--lo;
     const double t=lo==hi?0:std::clamp(std::log(focal/lo->first)/std::log(hi->first/lo->first),0.,1.);
-    auto model=[&](const char* key){
-        return blend(lcp_model(lo->second->at(key),lo->first,lcp_number(*lo->second,"crop",1,.1,20),w,h),
-                     lcp_model(hi->second->at(key),hi->first,lcp_number(*hi->second,"crop",1,.1,20),w,h),t);
-    };
     auto has=[&](const char* key){return lo->second->at(key).is_object()&&hi->second->at(key).is_object();};
-    const auto base=model("base");
     const bool tca=!fisheye&&has("green")&&has("red")&&has("blue"),vignette=has("vignette");
-    const auto green=tca?model("green"):base,red=tca?model("red"):base,blue=tca?model("blue"):base;
-    const auto vign=vignette?model("vignette"):base;
-    auto coordinate=[&](double x,double y,int c,double zoom){
-        x=(x-(w-1)*.5)/zoom+(w-1)*.5;y=(y-(h-1)*.5)/zoom+(h-1)*.5;
-        auto p=lcp_map(tca?green:base,x,y,fisheye);
+    struct Endpoint {LcpModel base,green,red,blue,vign;};
+    auto endpoint=[&](const auto& it){
+        auto model=[&](const char* key){return lcp_model(it->second->at(key),it->first,lcp_number(*it->second,"crop",1,.1,20),w,h);};
+        Endpoint e;e.base=model("base");e.green=tca?model("green"):e.base;e.red=tca?model("red"):e.base;
+        e.blue=tca?model("blue"):e.base;e.vign=vignette?model("vignette"):e.base;return e;
+    };
+    const auto low=endpoint(lo),high=endpoint(hi);
+    const auto mix=[&](double a,double b){return a+(b-a)*t;};
+    auto mapped=[&](const Endpoint& e,double x,double y,int c){
+        auto p=lcp_map(tca?e.green:e.base,x,y,fisheye);
         if(tca&&c!=1) {
-            // Red/blue calibrations are residuals relative to green. Their
-            // own centre and focal normalization belong to the final map.
-            const auto& m=c==0?red:blue;
-            p=lcp_map(m,m.cx+(p[0]-green.cx)*m.fx/green.fx,m.cy+(p[1]-green.cy)*m.fy/green.fy);
+            const auto& m=c==0?e.red:e.blue;
+            p=lcp_map(m,m.cx+(p[0]-e.green.cx)*m.fx/e.green.fx,m.cy+(p[1]-e.green.cy)*m.fy/e.green.fy);
         }
         return p;
     };
+    auto coordinate=[&](double x,double y,int c,double zoom){
+        x=(x-(w-1)*.5)/zoom+(w-1)*.5;y=(y-(h-1)*.5)/zoom+(h-1)*.5;
+        const auto a=mapped(low,x,y,c),b=mapped(high,x,y,c);
+        // Normalizations differ across zoom calibrations. Blending k and fx
+        // separately changes even identical functions and can make valid
+        // vignette models negative. Interpolate evaluated physical quantities.
+        return std::array<double,2>{mix(a[0],b[0]),mix(a[1],b[1])};
+    };
+    auto falloff=[&](const LcpModel& m,double x,double y){const double u=(x-m.cx)/m.fx,v=(y-m.cy)/m.fy,r=u*u+v*v;return 1+r*(m.k[0]+r*(m.k[1]+r*m.k[2]));};
     auto fits=[&](double zoom){
         for(int side=0;side<4;++side)for(int i=0;i<=256;++i)for(int c=0;c<3;++c) {
             const double u=double(i)/256;const auto p=coordinate(side<2?u*(w-1):(side==2?0:w-1),side>=2?u*(h-1):(side==0?0:h-1),c,zoom);
@@ -222,8 +227,8 @@ bool correct_lcp(FloatImage& image,Probe& probe,const spk::Json& profile) {
     parallel_rows(h,[&](uint32_t begin,uint32_t end){for(uint32_t y=begin;y<end;++y)for(uint32_t x=0;x<w;++x){
         const auto p=displayed(float(x),float(y),w,h,orientation);float* dst=image.rgb.data()+(size_t(uint32_t(p[1]))*image.width+uint32_t(p[0]))*3;
         const std::array<float,3> src={dst[0],dst[1],dst[2]};double gain=1;
-        if(vignette){const double u=(x-vign.cx)/vign.fx,v=(y-vign.cy)/vign.fy,r=u*u+v*v,falloff=1+r*(vign.k[0]+r*(vign.k[1]+r*vign.k[2]));
-            if(!std::isfinite(falloff)||falloff<.01||falloff>100)throw std::runtime_error("invalid LCP vignetting gain");gain=1/falloff;}
+        if(vignette){const double value=mix(falloff(low.vign,x,y),falloff(high.vign,x,y));
+            if(!std::isfinite(value)||value<.01||value>100)throw std::runtime_error("invalid LCP vignetting gain");gain=1/value;}
         for(int c=0;c<3;++c)dst[c]=float((to_camera[c*3]*src[0]+to_camera[c*3+1]*src[1]+to_camera[c*3+2]*src[2])*gain);
     }});
     std::vector<float> output(image.rgb.size());

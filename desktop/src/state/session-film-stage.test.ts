@@ -15,7 +15,7 @@ const fake = vi.hoisted(() => ({
   state: vi.fn(),
   listImages: vi.fn<(dir: string) => Promise<FileEntry[]>>(),
   expandPaths: vi.fn<(paths: string[]) => Promise<FileEntry[]>>(),
-  load: vi.fn(),
+  load: vi.fn(), pairLoad: vi.fn(async () => null),
   save: vi.fn(async (_path: string, _sidecar: unknown) => ''),
   open: vi.fn(async () => ({ session: 's1', width: 6, height: 4, kind: 'raw', metadata: { orientation: 1 } })),
   setParams: vi.fn(async () => ({})),
@@ -36,7 +36,8 @@ vi.mock('../host/client', () => ({
 }));
 vi.mock('../platform', () => ({
   platform: () => ({
-    log: () => {}, sidecarLoad: fake.load, sidecarSave: fake.save,
+    storeRead: async () => null, storeWrite: async () => {},
+    log: () => {}, pairLoad: fake.pairLoad, sidecarLoad: fake.load, sidecarSave: fake.save,
     listImages: fake.listImages, expandPaths: fake.expandPaths, setTitle: async () => {},
     onOpenPaths: () => {}, onDrop: () => {}, takeLaunchPaths: async () => [],
   }),
@@ -74,6 +75,27 @@ describe('black-and-white settings through the editor and persistence doors', ()
   const stocks = ['kodak_tri_x_400', 'ilford_hp5_plus_400', 'kodak_tmax_100', 'fujifilm_neopan_acros_100_ii'];
   const invalidSilver = () => ({ ...newSidecar(), params: { ...newSidecar().params, filmStock: stocks[0]!, extendedDynamicRange: true } });
   beforeEach(() => { session.sessionStore.setState({ catalog: released }); });
+  it('choosing film exits RAW/original display so the new film is actually visible',async()=>{
+    session.sessionStore.setState({rawEditing:true,showingOriginal:true,comparing:false});
+    session.selectFilmStock('kodak_vision3_500t');
+    expect(session.sessionStore.getState().rawEditing).toBe(false);
+    expect(session.sessionStore.getState().showingOriginal).toBe(false);
+    expect(session.sessionStore.getState().sidecar.params.filmStock).toBe('kodak_vision3_500t');
+  });
+
+  it('selects the same paper as its preview, including when leaving film bypass', () => {
+    const sc = { ...newSidecar(), noFilm: true };
+    session.sessionStore.setState({ sidecar: sc });
+    const paper = 'fujifilm_crystal_archive_typeii';
+    const tile = session.stockPreviewSettings(paper);
+    expect(tile).not.toBeNull();
+    expect(session.sessionStore.getState().sidecar).toBe(sc);
+    session.selectPrintStock(paper);
+    const state = session.sessionStore.getState();
+    expect(state.sidecar.noFilm).toBe(false);
+    expect(state.sidecar.params.printStock).toBe(tile!.params.printStock);
+    expect(state.undo).toHaveLength(1);
+  });
 
   it.each(stocks)('choosing %s selects silver paper and preserves saved model preferences', async (filmStock) => {
     const initial = structuredClone(newSidecar());
@@ -126,6 +148,47 @@ describe('black-and-white settings through the editor and persistence doors', ()
     expect(session.sessionStore.getState().sidecar.params.printStock).toBe(silverPaper);
     const saved = fake.save.mock.calls.find(([path]) => path === '/owned/b.ARW');
     expect(decodeSidecar(saved?.[1]).params).toMatchObject({ printStock: silverPaper, extendedDynamicRange: true });
+  });
+});
+
+describe('atomic film and print combinations', () => {
+  beforeEach(() => session.sessionStore.setState({ catalog: new StockCatalog(stockData.stocks) }));
+  const combo = { id: 'test', filmStock: 'kodak_vision3_250d', printStock: 'kodak_2393', output: 'print' as const };
+  it('preserves non-material settings, sends both materials and restores the pair in one undo step', async () => {
+    const initial = structuredClone(newSidecar());
+    initial.params.exposureCompensationEV = 1.25;
+    initial.params.scannerUnsharpAmount = .2;
+    initial.adjustments.exposure = .5;
+    session.sessionStore.setState({ sidecar: initial });
+    expect(session.selectStockCombination(combo)).toBe(true);
+    const next = session.sessionStore.getState().sidecar;
+    const { filmEdge: initialEdge, ...initialParams } = initial.params;
+    const { filmEdge: nextEdge, ...nextParams } = next.params;
+    expect(nextParams).toEqual({ ...initialParams, filmStock: combo.filmStock, printStock: combo.printStock, scanFilm: false, digitalIntermediate: false });
+    // Markings are derived from the selected film and crop, not preset edits.
+    expect(nextEdge).toEqual({ ...initialEdge, edgeText: 'EASTMAN 5207', framing: nextEdge.framing });
+    expect(next.decode).toEqual(initial.decode); expect(next.adjustments).toEqual(initial.adjustments); expect(next.geometry).toEqual(initial.geometry);
+    expect(fake.setParams).toHaveBeenCalledWith('s1', expect.objectContaining({ film_stock: combo.filmStock, print_stock: combo.printStock }));
+    expect(session.sessionStore.getState().undo).toHaveLength(1);
+    await session.flushSave();
+    expect(decodeSidecar(fake.save.mock.calls.at(-1)?.[1]).params).toEqual(next.params);
+    session.undo(); expect(session.sessionStore.getState().sidecar.params).toMatchObject(initialParams);
+    session.redo(); expect(session.sessionStore.getState().sidecar.params).toEqual(next.params);
+  });
+  it('exits bypass in one undo step and rejects unavailable or incompatible materials without editing', () => {
+    const initial = { ...newSidecar(), noFilm: true };
+    session.sessionStore.setState({ sidecar: initial });
+    expect(session.selectStockCombination(combo)).toBe(true);
+    expect(session.sessionStore.getState().sidecar.noFilm).toBe(false);
+    expect(session.sessionStore.getState().undo).toHaveLength(1);
+    session.undo(); expect(session.sessionStore.getState().sidecar.noFilm).toBe(true);
+    const old = session.sessionStore.getState().sidecar;
+    expect(session.selectStockCombination({ ...combo, filmStock: 'missing' })).toBe(false);
+    expect(session.selectStockCombination({ ...combo, filmStock: 'kodak_tri_x_400' })).toBe(false);
+    expect(session.sessionStore.getState().sidecar).toBe(old);
+    session.sessionStore.setState({ batchExporting: true });
+    expect(session.selectStockCombination(combo)).toBe(false);
+    expect(session.sessionStore.getState().sidecar).toBe(old);
   });
 });
 
@@ -217,6 +280,41 @@ describe('positive film uses direct scanning at every session door', () => {
     expect(session.sessionStore.getState().undo).toHaveLength(0);
     await session.flushSave();
     expect(decodeSidecar(fake.save.mock.calls.at(-1)?.[1]).params.scanFilm).toBe(true);
+  });
+
+  it('skips an unreadable photo and continues past a failed write when pasting', async () => {
+    session.sessionStore.setState({
+      clipboard: { groups: ['filmAndPaper'], settings: slideSidecar(), sourceName: 'slides' },
+      picked: ['/owned/broken.ARW', '/owned/locked.ARW', '/owned/ok.ARW'],
+    });
+    fake.load.mockImplementation(async path => {
+      if (path.endsWith('broken.ARW')) throw new Error('Unreadable');
+      return null;
+    });
+    fake.save.mockRejectedValueOnce(new Error('Read-only'));
+    await session.pasteSettings();
+    expect(fake.save.mock.calls.map(call => call[0])).toEqual(['/owned/locked.ARW', '/owned/ok.ARW']);
+    expect(session.sessionStore.getState().status).toContain('broken.ARW');
+    expect(session.sessionStore.getState().status).toContain('2');
+  });
+
+  it('keeps the target photo snapshots and makes a batch paste undoable after reopening', async () => {
+    const { encodeEditHistory, historyEntry, decodeHistoryDocument } = await import('@shared/editHistory');
+    const sc = newSidecar();
+    const previous = historyEntry(sc, null);
+    const snapshots = [{ id: 'my-look', name: 'My look', entry: previous }];
+    fake.load.mockResolvedValue({ ...encodeSidecar(sc), spektraHistory: encodeEditHistory(previous, [previous], [previous], { snapshots }) });
+    session.sessionStore.setState({
+      clipboard: { groups: ['filmAndPaper'], settings: slideSidecar(), sourceName: 'slides' },
+      picked: ['/owned/b.ARW'],
+    });
+    await session.pasteSettings();
+    const saved = fake.save.mock.calls[0]![1] as Record<string, unknown>;
+    const history = decodeHistoryDocument(saved.spektraHistory, historyEntry(decodeSidecar(saved), null));
+    expect(history.editSnapshots.map(item => item.id)).toEqual(['my-look']);
+    expect(history.undo).toHaveLength(2);
+    expect(history.undo.at(-1)!.params.filmStock).toBe(sc.params.filmStock);
+    expect(history.redo).toEqual([]);
   });
 
   it('repairs pasted film settings for the active frame and offline frames', async () => {
@@ -334,6 +432,43 @@ describe('explicit import scope', () => {
     await session.openPaths([one.path, old[0]!.path]);
     expect(session.sessionStore.getState().frames).toEqual([one, old[0]]);
     expect(fake.listImages).not.toHaveBeenCalled();
+  });
+
+  it('continues past invalid pairs and leaves the current library intact if none can open', async () => {
+    const broken = '/owned/damaged.spektrapair';
+    await session.openPaths([broken, one.path]);
+    expect(session.sessionStore.getState().frames).toEqual([one]);
+    expect(session.sessionStore.getState().selection).toBe(one.path);
+    expect(session.sessionStore.getState().status).toContain('damaged.spektrapair');
+    await session.openPaths([broken]);
+    expect(session.sessionStore.getState().frames).toEqual([one]);
+    expect(session.sessionStore.getState().selection).toBe(one.path);
+    expect(session.sessionStore.getState().lastError).toContain('damaged.spektrapair');
+  });
+
+  it('stays on the current frame if the user switches back during a slow sidecar read', async () => {
+    session.sessionStore.setState({ selection: one.path, engineSession: 'good', frames: [one, ...old], picked: [old[0]!.path] });
+    let release!: (value: unknown) => void;
+    const reading = new Promise<void>(started => fake.load.mockImplementationOnce(() => new Promise(resolve => {
+      release = resolve;
+      started();
+    })));
+    const slow = session.select(old[0]!.path);
+    await reading;
+    session.click(one.path);
+    release(null);
+    await slow;
+    expect(session.sessionStore.getState()).toMatchObject({ selection: one.path, engineSession: 'good', picked: [one.path] });
+    expect(fake.open).not.toHaveBeenCalled();
+  });
+
+  it('keeps a working editor when the next sidecar cannot be read', async () => {
+    session.sessionStore.setState({ selection: one.path, engineSession: 'good', frames: [one, ...old], picked: [old[0]!.path] });
+    fake.load.mockRejectedValueOnce(new Error('SIDECAR_UNREADABLE'));
+    await session.select(old[0]!.path);
+    expect(session.sessionStore.getState()).toMatchObject({ selection: one.path, engineSession: 'good', picked: [one.path] });
+    expect(session.sessionStore.getState().lastError).toContain('SIDECAR_UNREADABLE');
+    expect(fake.save).not.toHaveBeenCalled();
   });
 
   it('still imports folder contents through both folder and dropped-path doors', async () => {

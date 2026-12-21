@@ -24,13 +24,31 @@ beforeEach(async()=>{
   session=await import('./session');
   const sidecar=newSidecar();sidecar.adjustments={...sidecar.adjustments,temperature:12,brightness:6};
   session.sessionStore.setState({selection:'/owned/frame.NEF',engineSession:'s1',picked:['/owned/frame.NEF'],sidecar,
-    hello:{methods:['render_view']} as HelloResult,nativeSize:{width:16,height:16},hostState:{phase:'ready'} as never,
+    hello:{methods:['render_view'],view_options:['cast_removal']} as HelloResult,nativeSize:{width:16,height:16},hostState:{phase:'ready'} as never,
     developing:false,batchExporting:false,pair:null,tool:'select',undo:[],redo:[]});
   await session.requestPrint();fake.renderView.mockClear();
 });
 afterEach(()=>{vi.clearAllTimers();vi.useRealTimers();vi.unstubAllGlobals();});
 
 describe('automatic grade action',()=>{
+  it('neutral-samples the developed image with correction off, commits one undo and preserves RAW/materials',async()=>{
+    const before=structuredClone(session.sessionStore.getState().sidecar);
+    const image=frame(.5);for(let i=0;i<image.data.length;i+=4){image.data[i]=160;image.data[i+1]=145;image.data[i+2]=125;}
+    fake.renderView.mockResolvedValueOnce(image);
+    session.startCastNeutralPick();expect(session.sessionStore.getState().tool).toBe('castNeutral');
+    await session.pickCastNeutralAt(.5,.5);const after=session.sessionStore.getState();
+    expect(fake.renderView.mock.calls[0]![2].adjustments.castRemoval).toBeUndefined();
+    expect(after.sidecar.adjustments.castRemoval).toMatchObject({enabled:true,amount:100});expect(after.sidecar.adjustments.castRemoval!.blue).toBeGreaterThan(after.sidecar.adjustments.castRemoval!.red);
+    expect(after.sidecar.params).toEqual(before.params);expect(after.sidecar.decode).toEqual(before.decode);expect(after.undo).toHaveLength(1);
+    session.undo();expect(session.sessionStore.getState().sidecar.adjustments).toEqual(before.adjustments);
+  });
+  it('rejects clipped neutral samples and ignores a sample completed after the user edits',async()=>{
+    fake.renderView.mockResolvedValueOnce(frame(1));session.startCastNeutralPick();await session.pickCastNeutralAt(.5,.5);
+    expect(session.sessionStore.getState().sidecar.adjustments.castRemoval).toBeUndefined();expect(session.sessionStore.getState().undo).toHaveLength(0);
+    let finish!:(frame:RenderReply)=>void;fake.renderView.mockImplementationOnce(()=>new Promise<RenderReply>(resolve=>{finish=resolve;}));
+    const pending=session.pickCastNeutralAt(.5,.5);session.setAdjustments(a=>({...a,brightness:7}));finish(frame(.5));await pending;
+    expect(session.sessionStore.getState().sidecar.adjustments.castRemoval).toBeUndefined();
+  });
   it('sends only numeric grade context to AI and applies a reviewed proposal as one undo step',async()=>{
     const ai=await import('./ai');const before=structuredClone(session.sessionStore.getState().sidecar);
     fake.invoke.mockResolvedValue({summary:'Gentle lift',adjustments:{exposure:.3,highlights:-10}});

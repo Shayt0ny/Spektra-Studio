@@ -1,0 +1,32 @@
+#version 450
+layout(local_size_x=256) in;
+layout(binding=0,std430) readonly buffer Input {float v[];} src;
+layout(binding=1,std430) readonly buffer Logo {float v[];} logo;
+layout(binding=2,std430) readonly buffer Config {float v[];} p;
+layout(binding=3,std430) readonly buffer Meta {uint v[];} m;
+layout(binding=4,std430) writeonly buffer Output {float v[];} dst;
+uint spk_global_index(){return gl_GlobalInvocationID.y*(gl_NumWorkGroups.x*gl_WorkGroupSize.x)+gl_GlobalInvocationID.x;}
+vec4 sample_logo(ivec2 at){at=clamp(at,ivec2(0),ivec2(m.v[3],m.v[4])-1);uint k=4u*(uint(at.y)*m.v[3]+uint(at.x));return vec4(logo.v[k],logo.v[k+1u],logo.v[k+2u],logo.v[k+3u]);}
+float decode_photo(float x){return x<.03125?x/16.0:pow(x,1.8);}
+float encode_photo(float x){return x<.001953125?x*16.0:pow(x,1.0/1.8);}
+void main(){
+    uint i=spk_global_index();if(i>=m.v[0])return;
+    vec3 original=vec3(src.v[3u*i],src.v[3u*i+1u],src.v[3u*i+2u]);
+    float u=(float(i%m.v[1])+.5)/float(m.v[1]),v=(float(m.v[5]+i/m.v[1])+.5)/float(m.v[6]);
+    float x=p.v[0]*u+p.v[1]*v+p.v[2],y=p.v[3]*u+p.v[4]*v+p.v[5];
+    float dx=(x-p.v[9])*p.v[15],dy=y-p.v[10],width=p.v[11]*p.v[15];
+    float height=width*float(m.v[4])/float(m.v[3]);
+    vec2 uv=vec2((p.v[12]*dx+p.v[13]*dy)/width+.5,(-p.v[13]*dx+p.v[12]*dy)/height+.5);
+    vec3 result=original;
+    if(uv.x>=0.0&&uv.y>=0.0&&uv.x<=1.0&&uv.y<=1.0){
+        vec2 q=uv*vec2(m.v[3],m.v[4])-.5,f=fract(q);ivec2 at=ivec2(floor(q));
+        vec4 mark=mix(mix(sample_logo(at),sample_logo(at+ivec2(1,0)),f.x),mix(sample_logo(at+ivec2(0,1)),sample_logo(at+ivec2(1)),f.x),f.y);
+        float alpha=mark.a*p.v[14];
+        if(alpha>0.0){
+            vec3 base=original;if(p.v[16]==0.0)base=vec3(decode_photo(base.r),decode_photo(base.g),decode_photo(base.b));
+            result=base*(1.0-alpha)+vec3(mark.r,mark.g,mark.b)*p.v[14];
+            if(p.v[16]==0.0)result=vec3(encode_photo(result.r),encode_photo(result.g),encode_photo(result.b));
+        }
+    }
+    dst.v[3u*i]=result.r;dst.v[3u*i+1u]=result.g;dst.v[3u*i+2u]=result.b;
+}

@@ -1,0 +1,36 @@
+#version 450
+// Creative look in display-encoded sRGB, after the developed-image grade and
+// before geometry/output conversion. The physical material chain is unchanged.
+layout(local_size_x=256) in;
+layout(binding=0,std430) readonly buffer Input { float v[]; } src;
+layout(binding=1,std430) readonly buffer Config { float v[]; } cfg;
+layout(binding=2,std430) readonly buffer Table { float v[]; } lut;
+layout(binding=3,std430) readonly buffer Meta { uint v[]; } n;
+layout(binding=4,std430) writeonly buffer Output { float v[]; } dst;
+float decode_photo(float x){return x<.03125?x/16.0:pow(x,1.8);}
+float encode_photo(float x){return x<.001953125?x*16.0:pow(x,1.0/1.8);}
+float decode_srgb(float x){return x<=.04045?x/12.92:pow((x+.055)/1.055,2.4);}
+float encode_srgb(float x){return x<=.0031308?x*12.92:1.055*pow(x,1.0/2.4)-.055;}
+float entry(uint r,uint g,uint b,uint channel){return lut.v[((b*n.v[1]+g)*n.v[1]+r)*3u+channel];}
+void main(){
+    uint i=gl_GlobalInvocationID.y*(gl_NumWorkGroups.x*gl_WorkGroupSize.x)+gl_GlobalInvocationID.x;if(i>=n.v[0])return;
+    vec3 c=vec3(src.v[3u*i],src.v[3u*i+1u],src.v[3u*i+2u]);
+    vec3 linear=vec3(decode_photo(c.r),decode_photo(c.g),decode_photo(c.b));
+    vec3 srgb=vec3(dot(linear,vec3(2.03407588,-.727333627,-.306742253)),dot(linear,vec3(-.228813069,1.231729148,-.002916079)),dot(linear,vec3(-.008569822,-.153286502,1.161856324)));
+    srgb=vec3(encode_srgb(srgb.r),encode_srgb(srgb.g),encode_srgb(srgb.b));
+    vec3 p=clamp((srgb-vec3(cfg.v[1],cfg.v[2],cfg.v[3]))/(vec3(cfg.v[4],cfg.v[5],cfg.v[6])-vec3(cfg.v[1],cfg.v[2],cfg.v[3])),0.0,1.0)*float(n.v[1]-1u);
+    uvec3 lo=uvec3(floor(p)),hi=min(lo+uvec3(1),uvec3(n.v[1]-1u));vec3 f=p-vec3(lo),sampled;
+    for(uint ch=0u;ch<3u;ch++){
+        if(n.v[2]==1u)sampled[ch]=mix(lut.v[lo[ch]*3u+ch],lut.v[hi[ch]*3u+ch],f[ch]);
+        else{
+            float a=mix(entry(lo.x,lo.y,lo.z,ch),entry(hi.x,lo.y,lo.z,ch),f.x);
+            float b=mix(entry(lo.x,hi.y,lo.z,ch),entry(hi.x,hi.y,lo.z,ch),f.x);
+            float c0=mix(entry(lo.x,lo.y,hi.z,ch),entry(hi.x,lo.y,hi.z,ch),f.x);
+            float d=mix(entry(lo.x,hi.y,hi.z,ch),entry(hi.x,hi.y,hi.z,ch),f.x);
+            sampled[ch]=mix(mix(a,b,f.y),mix(c0,d,f.y),f.z);
+        }
+    }
+    srgb=mix(srgb,sampled,cfg.v[0]);linear=vec3(decode_srgb(srgb.r),decode_srgb(srgb.g),decode_srgb(srgb.b));
+    vec3 photo=vec3(dot(linear,vec3(.5293459,.3300728,.1405813)),dot(linear,vec3(.0983743,.8734616,.0281641)),dot(linear,vec3(.0168832,.1176725,.8654443)));
+    dst.v[3u*i]=encode_photo(photo.r);dst.v[3u*i+1u]=encode_photo(photo.g);dst.v[3u*i+2u]=encode_photo(photo.b);
+}

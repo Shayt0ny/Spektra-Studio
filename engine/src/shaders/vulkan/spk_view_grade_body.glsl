@@ -31,6 +31,10 @@ vec3 di_view(vec3 codes) {
 }
 #endif
 float luma(vec3 c) { return dot(c,vec3(0.2126,0.7152,0.0722)); }
+float decode_photo(float x) { return x<0.03125?x/16.0:pow(x,1.8); }
+float encode_photo(float x) { return x<0.001953125?x*16.0:pow(x,1.0/1.8); }
+vec3 decode_photo(vec3 c) { return vec3(decode_photo(c.r),decode_photo(c.g),decode_photo(c.b)); }
+vec3 encode_photo(vec3 c) { return vec3(encode_photo(c.r),encode_photo(c.g),encode_photo(c.b)); }
 float tone(float v) { return v<=u.v[12] ? 0.5*v/u.v[12] : 0.5+0.5*(v-u.v[12])/(1.0-u.v[12]); }
 float curve(float v,uint row) {
     float x=clamp(v,0.0,1.0)*255.0; uint i=uint(floor(x));
@@ -52,14 +56,27 @@ void main() {
 #endif
     if(u.v[0]!=0.0) {
         c*=triple(1u);
-        if(u.v[4]!=1.0) c=pow(pow(max(c,vec3(0)),vec3(2.2))*u.v[4],vec3(1.0/2.2));
-        if(u.v[5]!=0.0) c=(c-u.v[12])*(1.0+u.v[5]*1.2)+u.v[12];
+        if(u.v[4]!=1.0) c=encode_photo(decode_photo(max(c,vec3(0)))*u.v[4]);
+        if(u.v[5]!=0.0) {
+            float y=luma(c),k=exp2(u.v[5]*1.5),mid=u.v[12];
+            if(y>0.0&&y<1.0) c*=(y<=mid?mid*pow(y/mid,k):1.0-(1.0-mid)*pow((1.0-y)/(1.0-mid),k))/y;
+        }
         if(u.v[6]!=0.0) c=pow(max(c,vec3(0)),vec3(1.0/(1.0+u.v[6]*0.8)));
-        float l=tone(luma(c));
-        if(u.v[9]!=0.0) c+=u.v[9]*0.25*(1.0-l)*(1.0-l)*(1.0-c);
-        if(u.v[8]!=0.0) c+=u.v[8]*0.25*l*l*(u.v[8]>0.0?1.0-c:c);
-        c=(c-u.v[10])/max(1.0-u.v[10]-u.v[11],0.05);
-        l=luma(c); c=l+(c-l)*u.v[7];
+        float l=luma(c);
+        if(l>0.0&&l<1.0&&(u.v[9]!=0.0||u.v[8]!=0.0)) {
+            float mid=u.v[12];bool shadow=l<mid;
+            float z=shadow?l/mid:(1.0-l)/(1.0-mid),a=shadow?u.v[9]:u.v[8];
+            float k=a*(shadow?(a>=0.0?1.5:0.9):(a>=0.0?0.9:1.5));
+            float target=shadow?mid*(z+k*z*(1.0-z)*(1.0-z)):1.0-(1.0-mid)*(z-k*z*(1.0-z)*(1.0-z));
+            c*=target/l;
+        }
+        if(u.v[10]!=0.0||u.v[11]!=0.0) {
+            l=luma(c);float target=l-u.v[10]*.2*(1.0-smoothstep(0.0,.4,l))+u.v[11]*.2*smoothstep(.55,1.0,l);
+            c=l>1e-12?c*(target/l):c+(target-l);
+        }
+        l=luma(c);float hi=max(c.r,max(c.g,c.b)),lo=min(c.r,min(c.g,c.b));
+        float chroma=hi>1e-6?clamp((hi-lo)/hi,0.0,1.0):0.0;
+        c=l+(c-l)*u.v[7]*(1.0+u.v[35]*.75*(1.0-chroma)*(1.0-chroma));
         float ls=clamp(tone(l),0.0,1.0),ws=(1.0-ls)*(1.0-ls),wh=ls*ls,wm=max(1.0-ws-wh,0.0);
         c+=triple(16u)+triple(19u)*ws+triple(22u)*wm+triple(25u)*wh;
         c*=1.0+u.v[28]+u.v[29]*ws+u.v[30]*wm+u.v[31]*wh;

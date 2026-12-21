@@ -1,13 +1,13 @@
 // package.mjs — build the installers.
 //
-//   node scripts/package.mjs linux                 → release/linux/*.deb, *.AppImage
-//   node scripts/package.mjs windows [--host-dir D] → release/windows/*-setup.exe (NSIS)
+//   node scripts/package.mjs linux                 → release/linux/linux-<id>/*.deb, *.AppImage
+//   node scripts/package.mjs windows [--host-dir D] → release/windows/windows-<id>/*-setup.exe (NSIS)
 //   (`win` is the same as `windows`.)
 //
 // Both stage the engine host the backend built (`build/host-<os>-x64/`):
-//   spektralab-host[.exe] → src-tauri/binaries/spektralab-host-<triple>[.exe]
+//   spektralab-host[.exe] → .cache/packaging/<run>/binaries/spektralab-host-<triple>[.exe]
 //                            (Tauri `bundle.externalBin`: installed beside the app)
-//   engine/, licenses/    → src-tauri/host-staging/ → `<resources>/host/…`
+//   engine/, licenses/    → .cache/packaging/<run>/host/ → `<resources>/host/…`
 // and pass that as an extra config (`tauri.bundle.json`), so the base config
 // builds and `cargo check`s without a staged host.
 //
@@ -33,9 +33,10 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { packageWorkspace, stageHost, writeBundleConfig, collectInstallers } from './packaging.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const desktop = resolve(here, '..');
@@ -127,34 +128,18 @@ function prepareWindowsCross() {
   }
 }
 
-function stage() {
-  const exe = join(t.hostDir, t.exe);
-  if (!existsSync(exe)) die(`no engine host at ${exe}. Build it first (engine/build-windows-cross.sh / engine/build-linux.sh) or pass --host-dir; refusing to package an app without its engine.`);
-  if (!existsSync(join(t.hostDir, 'engine'))) die(`no engine resources at ${join(t.hostDir, 'engine')}`);
-  const bin = join(tauriDir, 'binaries');
-  const staging = join(tauriDir, 'host-staging');
-  rmSync(bin, { recursive: true, force: true });
-  rmSync(staging, { recursive: true, force: true });
-  mkdirSync(bin, { recursive: true });
-  const ext = t.exe.endsWith('.exe') ? '.exe' : '';
-  cpSync(exe, join(bin, `spektralab-host-${t.triple}${ext}`));
-  cpSync(join(t.hostDir, 'engine'), join(staging, 'engine'), { recursive: true });
-  if (existsSync(join(t.hostDir, 'licenses'))) cpSync(join(t.hostDir, 'licenses'), join(staging, 'licenses'), { recursive: true });
-  else mkdirSync(join(staging, 'licenses'), { recursive: true });
+function stage(workspace) {
+  stageHost(workspace, t);
   // The user command needs no separately installed Node/npm. The same native
   // app provides the locked sidecar service used by the GUI and by the CLI.
   // A Windows installer built elsewhere carries Windows' node.exe, not this machine's node.
-  const agentArgs = [join(here, 'build-agent.mjs'), staging, '--runtime'];
+  const agentArgs = [join(here, 'build-agent.mjs'), workspace.staging, '--runtime'];
   if (which === 'windows' && !onWindows) {
     env.SPEKTRALAB_NODE_RUNTIME = env.SPEKTRALAB_NODE_RUNTIME ?? windowsNode();
     agentArgs.push('--target=win32');
   }
   execFileSync(process.execPath, agentArgs, { stdio: 'inherit', windowsHide: true, env });
-  const resources = { 'host-staging/engine': 'host/engine', 'host-staging/licenses': 'host/licenses', 'host-staging/agents': 'agents' };
-  const conf = { bundle: { externalBin: ['binaries/spektralab-host'], resources } };
-  const confPath = join(tauriDir, 'tauri.bundle.json');
-  writeFileSync(confPath, JSON.stringify(conf, null, 2));
-  return confPath;
+  return writeBundleConfig(workspace);
 }
 
 /** Node v24.19.0's win-x64 node.exe for the bundled CLI, cached in desktop/.cache/ and checked
@@ -173,36 +158,22 @@ function windowsNode() {
   return file;
 }
 
-function collect() {
-  const release = join(desktop, 'release', t.out);
-  rmSync(release, { recursive: true, force: true });
-  mkdirSync(release, { recursive: true });
+function collect(workspace) {
   // A cross build lands under target/<triple>/; a native one under target/release/.
   const targetDir = env.CARGO_TARGET_DIR ? resolve(env.CARGO_TARGET_DIR) : join(tauriDir, 'target');
   const roots = which === 'linux' ? [join(targetDir, 'release', 'bundle')] : [join(targetDir, t.triple, 'release', 'bundle')];
-  const found = [];
-  for (const root of roots) {
-    if (!existsSync(root)) continue;
-    for (const kind of readdirSync(root)) {
-      for (const f of readdirSync(join(root, kind))) {
-        const p = join(root, kind, f);
-        if (statSync(p).isFile() && /\.(deb|AppImage|exe|rpm)$/.test(f)) {
-          cpSync(p, join(release, f));
-          found.push(`${join('release', t.out, f)} (${(statSync(p).size / 1e6).toFixed(1)} MB)`);
-        }
-      }
-    }
-  }
-  if (!found.length) die(`the build finished but no installer was found under ${roots.join(', ')}`);
+  const found = collectInstallers(workspace, roots).map((p) => `${p} (${(statSync(p).size / 1e6).toFixed(1)} MB)`);
   console.log(`package: host from ${t.hostDir}`);
   console.log('package: wrote\n  ' + found.join('\n  '));
 }
 
 if (which === 'windows' && !onWindows) prepareWindowsCross();
-const conf = stage();
+const workspace = packageWorkspace(desktop, t.out);
+console.log(`package: assembly at ${workspace.work}`);
+const conf = stage(workspace);
 if (which === 'linux') env.NO_STRIP = env.NO_STRIP ?? 'true'; // linuxdeploy's strip cannot read newer ELF notes
 // On Windows `npx` is npx.cmd, which needs a shell; the shell then needs a
 // quoted path if the checkout's path has a space in it.
 const arg = (a) => (onWindows && /\s/.test(a) ? `"${a}"` : a);
 execFileSync('npx', ['tauri', 'build', '--config', conf, '--bundles', t.bundles, ...t.extra].map(arg), { cwd: desktop, stdio: 'inherit', env, shell: onWindows });
-collect();
+collect(workspace);

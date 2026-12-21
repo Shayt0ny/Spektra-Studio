@@ -18,6 +18,7 @@ vi.mock('../host/client', () => ({ HostCallError: class extends Error {}, host: 
   sceneLatitude: fake.latitude, pickNeutral: fake.pick, thumbnail: async () => { throw new Error('No fixture thumbnail'); },
 }) }));
 vi.mock('../platform', () => ({ platform: () => ({ log: vi.fn(), sidecarLoad: fake.load, sidecarSave: fake.save,
+  storeRead: async () => null, storeWrite: async () => {},
   pairLoad: async (path: string) => fake.pairs.get(path) ?? null, pairSave: fake.pairSave, pairCreate: fake.create,
   pairList: fake.list, pairDelete: async (path: string) => { fake.pairs.delete(path); }, setTitle: async () => {},
   expandPaths: async (paths: string[]) => paths.map((path) => ({ path, name: path.split('/').pop()!, size: 1, mtime_ms: 1 })),
@@ -55,6 +56,35 @@ beforeEach(async () => {
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('half-frame pair editing lifecycle', () => {
+  it('edits only the selected frame compensation while keeping its frozen meter and the shared print', async () => {
+    await session.select(path); session.setPairLayer('left');
+    session.updatePair(p => ({ ...p, left: { ...p.left!, autoExposure: false, exposureBaselineEV: 1.25,
+      exposureEV: .4, exposureScope: 'frame' } }), { defer: true });
+    const before = structuredClone(state());
+    session.setCameraExposureCompensation(.75);
+    expect(state().pair!.left).toEqual({ ...before.pair!.left, exposureEV: .75, meterMethod: before.sidecar.params.autoExposureMethod });
+    expect(state().pair!.right).toEqual(before.pair!.right);
+    expect(state().sidecar.params).toEqual(before.sidecar.params);
+    session.setCameraExposureCompensation(12);
+    expect(state().pair!.left!.exposureEV).toBe(5);
+    expect(state().pair!.left!.exposureBaselineEV).toBe(1.25);
+  });
+  it('freezes only the selected hole and edits total exposure without changing print settings', async () => {
+    fake.open.mockResolvedValue({ ...opened(), pair_info: { ...info, left: { ...info.left!, metered_ev: 1.25, metered_for: 'owned' } } });
+    await session.select(path); session.setPairLayer('left');
+    session.updatePair((p) => ({ ...p, left: { ...p.left!, exposureScope: 'film' } }), { defer: true });
+    const before = structuredClone(state());
+    expect(session.cameraExposureTotal()).toBe(1.25);
+    session.setCameraMetering('custom');
+    expect(state().pair!.left).toEqual({ ...before.pair!.left, autoExposure: false, exposureBaselineEV: 1.25, meterMethod: 'balanced' });
+    session.setCameraExposureTotal(2);
+    expect(session.cameraExposureTotal()).toBe(2);
+    expect(state().pair!.right).toEqual(before.pair!.right);
+    expect(state().sidecar.params).toEqual(before.sidecar.params);
+    session.resetCameraExposure();
+    expect(session.cameraExposureTotal()).toBe(0);
+    expect(state().pair!.left!.exposureBaselineEV).toBe(0);
+  });
   it('undoes a slow canvas placement gesture in one step and keeps the next gesture separate', async () => {
     await session.select(path); await settle();
     const before = state().pair!.right!.placement;

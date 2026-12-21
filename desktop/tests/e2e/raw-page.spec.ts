@@ -1,6 +1,16 @@
 import {test,expect,type Page} from '@playwright/test';
 import type {SessionState} from '../../src/state/session';
 interface AppWindow {__spk:{sessionStore:{getState():SessionState}}}
+test('selecting a film from RAW view reveals its developed result',async({page})=>{
+  await page.goto('/?open=&allFeatures=1');await expect(page.getByTestId('tier-badge')).toHaveText('full',{timeout:25000});
+  await page.getByRole('tab',{name:'RAW tone',exact:true}).click();
+  expect(await page.evaluate(()=>(window as unknown as AppWindow).__spk.sessionStore.getState().rawEditing)).toBe(true);
+  await page.getByTestId('film-list').getByRole('option',{name:'Kodak Vision3 500T',exact:false}).click();
+  await expect(page.getByRole('tab',{name:'Pre-Dev',exact:true})).toHaveAttribute('aria-selected','true');
+  await expect.poll(()=>page.evaluate(()=>{const s=(window as unknown as AppWindow).__spk.sessionStore.getState();return {raw:s.rawEditing,original:s.showingOriginal,film:s.sidecar.params.filmStock};})).toEqual({raw:false,original:false,film:'kodak_vision3_500t'});
+  await expect(page.getByTestId('left-rail')).not.toContainText('5219 scan experiment');
+  await expect(page.getByTestId('left-rail')).not.toContainText('DiVERE density scan');
+});
 async function value(page:Page,id:string,v:string){const field=page.getByTestId(id).locator('input');await field.fill(v);await field.press('Enter');await expect(field).toBeEnabled();}
 test('RAW page uses the whole source, native WB, independent colour controls and persistent undo',async({page})=>{
   await page.goto('/?open=&allFeatures=1');await expect(page.getByTestId('tier-badge')).toHaveText('full',{timeout:25000});

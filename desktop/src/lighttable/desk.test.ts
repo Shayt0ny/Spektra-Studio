@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { deskFit, deskLayout, deskPage, deskScatter, deskZoom, filmAngle, filmContains, filmPoint, filmBounds, readDesk, writeDesk, type DeskState } from './desk';
+import { deskFit, deskLayout, deskPage, deskScatter, deskZoom, filmAngle, filmContains, filmPoint, filmBounds, readDesk, writeDesk, reviewBrightness, type DeskState } from './desk';
 
 describe('physical lighttable geometry and independent preferences', () => {
+  it('lights opaque instant paper independently of the transmission lamp', () => {
+    const state={lamp:false,brightness:1.5};
+    expect(reviewBrightness(state,true)).toBe(1);expect(reviewBrightness(state,false)).toBe(.12);
+    expect(reviewBrightness({...state,lamp:true},true)).toBe(1);
+    expect(reviewBrightness({...state,paperLight:.8},true)).toBe(.8);
+  });
   it('pages large libraries without mounting every photograph', () => {
     expect(deskPage(5000, 4999)).toEqual({ start: 4992, end: 5000, page: 416, pages: 417 });
     expect(deskLayout(Array.from({ length: 12 }, (_, i) => String(i)))).toHaveLength(12);

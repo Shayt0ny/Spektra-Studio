@@ -1,5 +1,416 @@
 # SpektraLab host protocol (Linux / Windows desktop)
 
+## Windows shared GPU preview/export (1.1.0 GPU revision)
+
+The Windows application routes `export_frame`, `export_cineon` and
+`render_proof` to the selected preview host. Automatic/On use hardware GPU
+image processing for previews and full-resolution exports; CPU binary64
+prepares material curves, colour transforms and setup tables. GPU image
+planes/arithmetic remain FP32, not full-chain FP64. The frozen
+`source_path`/decode/params/adjustments/geometry snapshot stays authoritative;
+the current host's `session` ID is retained to reuse its full decode/negative.
+The previous FP64 packages forced a separate CPU export worker. The agent's
+explicit Windows CPU reference host is retained. `--cpu` selects native
+binary64; its default output still needs no GPU API or driver.
+`--cpu-driver <absolute-vulkan_lvp.dll>` remains an
+explicit developer option for the preserved FP32 comparison implementation.
+Workers remain separate. Linux behavior is unchanged.
+
+Capabilities backend adds `processing_device: "cpu" | "gpu"` and
+`gpu_available: boolean`. Native CPU reports `working_precision: "float64"`,
+`render_core: "native-cpu-fp64"` and hello `backend.api: "cpu"`. GPU preview
+retains `float32`/`native-vulkan`. Windows startup state
+adds `hello.acceleration: {mode:"auto"|"off"|"on"|"hybrid",processing_device,reason,
+cpu_export:boolean}`. `gpu_acceleration_set({mode})` persists and restarts the
+shared worker. On is the default for new/missing/invalid settings; an explicit
+Off or Auto selection persists. Auto/On both fall back to CPU on GPU initialization/acceptance
+failure; an OK hello with `backend.available:false` is an initialization failure.
+Off always uses CPU. Actual device identity separates display-cache keys.
+The existing AMD RGBA8 preview transport remains active on hardware AMD devices.
+
+Before full export/proof rendering, after canonical decode and frozen snapshot
+application, the host retires only the current session's CPU RAW feedback
+cache. The engine owns independent source pixels; source/negative/print
+caches and saved edits are retained. Later RAW edits may need a fresh decode.
+This does not lower requested output resolution or promise full out-of-core
+execution. Capacity checks and recoverable allocation failure remain active.
+
+Optional low-level file/proof `output_processor:"cpu"|"gpu"` selects only
+postprocessing/output: omission on a CPU host uses CPU, otherwise GPU.
+It is not the full processing policy and is not exposed as the user's CPU
+switch. CPU colour output uses double matrix/CAM16/TRC and bounded tiles;
+native CPU physical kernels are binary64. Explicit `output_processor:"gpu"`
+on a CPU host copies its packed RGBA16 physical print in bounded 8 MiB chunks
+to a separately validated hardware GPU for grading, geometry, colour, proofing
+and packing. Physical doubles/negative caches stay on CPU. Output failure
+retries only deterministic postprocessing on CPU and reports the reason;
+`SPEKTRAFILM_GPU_OUTPUT=0` disables this developer hybrid path.
+Cineon uses its existing dedicated code path
+on the CPU host and rejects this RGB-only override. File results report
+`processing_device` (physical), actual `output_processor`, `output_device`,
+`output_fallback` and `timings_ms.transfer`/`transfer_bytes`. Typed, chunked session residency
+preserves FP64 negatives. Details and original-source validation limits:
+`../WINDOWS_CPU_FP64.md` (earlier FP32 baseline: `../WINDOWS_CPU_RENDERING.md`).
+
+## Developed-image tone and optional cast correction (2026-11-05)
+
+`hello.view_options` includes `cast_removal`. `adjustments.castRemoval` is
+optional: `{enabled:false,amount:100,red:0,green:0,blue:0}`. Amount is 0..100;
+channel values are log-density offsets in -0.3..0.3 D. Absent, disabled,
+equal channel offsets, or zero amount leave the image unchanged. Channel
+gains are `10^((density-mean(density))*amount/100)`. After global grading,
+HSL/detail and local masks, a separate Vulkan pass applies these gains to
+linear ProPhoto and normalizes to the incoming linear Y
+(`0.28804 R + 0.711874 G + 0.000086 B`). Normal output conversion follows.
+`adjustments.enabled:false` bypasses the pass. This corrects a residual cast
+in a developed positive; it does not invert a negative, replace the paper,
+force a scene illuminant, or alter material profiles.
+
+The Post-Dev picker requests a fresh developed picture with this correction
+disabled and geometry identity, samples a 5x5 patch in source coordinates,
+decodes sRGB and adapts to ProPhoto D50, then derives centered density offsets.
+It rejects clipped/dark/out-of-range patches and discards replies after a
+photo/recipe/tool change. There is no whole-picture grey-world inference.
+
+Post-Dev exposure now uses the actual ProPhoto toe/gamma 1.8 transfer, matching
+the working pixels, instead of gamma 2.2. Contrast is an endpoint-preserving,
+monotone pivoted luminance map. Shadows/highlights use monotone regional maps
+anchored at black, mid-grey and white, applied by a shared channel ratio;
+Shadows no longer adds a white floor to pure black. Black/white adjustments
+affect their respective ends rather than rescaling the entire span. The
+stored `blackPoint` retains its positive-deepens convention; the UI's Blacks
+value is its negative so positive UI values brighten, as with other tone controls.
+Native local masks use the same exposure/contrast/region equations.
+
+`adjustments.vibrance` and `decode.raw_tone.saturation/vibrance` are optional
+numbers in -100..100, default zero. Vibrance preferentially changes muted
+colours; neither hue recognition nor skin-tone protection is claimed. RAW
+colour controls return to scene-linear ProPhoto before film. RAW tone now
+composes individually monotone contrast, shadow/highlight and endpoint EV
+maps sequentially; summing their deltas could invert a ramp at combined extremes.
+Default recipes remain identities. Existing nonzero tonal edits intentionally
+render with the corrected equations; their parameter values remain saved.
+
+The independent 5219 inversion experiment is not a normal UI choice. Native
+capabilities advertise it only with `SPEKTRAFILM_EXPERIMENTAL_5219=1`.
+The previously built independent trial artifact is retained unchanged.
+Normal 1.1.0 builds additionally require the research compile flag to advertise
+or activate this mode and omit its SPIR-V kernel/UI. Automatic cast estimation
+is withdrawn per the final user instruction; the manual option stays off by default.
+These additions keep protocol version 1 and reuse frozen view/proof/file
+snapshots. Tests: `spk_vulkan_view`, `spk_host_raw_tone`, and
+`engine/tests/editing_workflow_host.mjs` (generated chart, exact PNG16/display
+comparison, no user photographs).
+
+Windows progress events retain `{event:"progress",session,progress_id,fraction,
+stage}`. Source load IDs start `import-`, with decode/upload/ready phases.
+Frozen export IDs identify development-node estimates, grading, bounded CPU
+colour tiles, encoding and final write completion. Fractions are stage estimates,
+not remaining-time estimates; clients reject stale IDs and backwards values.
+`memory_report` accepts additive booleans `release_idle` and
+`release_raw_cache`; they release only reusable scratch/decode caches on the
+worker, preserving live sessions. The native `render_cache_clear` application
+command applies this to both already-active workers, after display-cache clear.
+
+## Extended file output (additive protocol 1; source implementation)
+
+`raw_tone` advertises `decode.raw_tone` for a RAW source. Optional scalar
+controls are exposure [-5,5] EV and contrast/highlights/shadows/whites/blacks
+[-100,100], plus RGB/luma/red/green/blue curve objects. Defaults are identity.
+After native decode, lens correction and optional DCP, the host adjusts its
+owned linear-ProPhoto float32 input, then uploads that same source for film,
+original view and export. Exposure is true linear gain; tonal corrections are
+smooth luminance-dependent EV offsets. Curves use log2(1+abs(L)/0.18), scaled
+to one at L=1, with monotone cubic interpolation and extended HDR endpoints.
+Neutral settings do no pixel arithmetic. The optional bounded source reuse
+and temporary RAW previews below are separate from these tone equations.
+Pair decode snapshots carry the same tone before metering/composition.
+
+### RAW source reuse and temporary previews (subsequent source work)
+
+`hello.raw_tone_preview:true` and `hello.view_options:[...,"raw_tone_preview"]`
+advertise additive single-RAW preview support. Existing clients omitting the
+new fields keep canonical full-source decoding. No public engine C ABI or
+saved decode schema changes.
+
+- `redecode {session,decode,preview_long_edge?}` accepts zero or omission for
+  canonical processing, or an integer 256..4096 for a temporary interaction
+  preview. The reply's `width,height` always describe the native photograph;
+  `preview_width,preview_height` describe the temporary source when present,
+  and `temporary_preview` identifies that state. `timings_ms.raw_cache_hit`
+  and `timings_ms.base_decode_count` distinguish source reuse from LibRaw work.
+- `render_source {session,...,canonical?:boolean}` promotes the current RAW
+  session to canonical full-source processing before rendering when true.
+  Missing/false permits a negotiated temporary source. The reply reports
+  `temporary_preview`; presentation must never label that result as full.
+- `render_view`/`render` with a non-live tier, source-sensitive solve/sampling,
+  stock-LUT and file/proof output paths promote a temporary source before use.
+  Export correctness does not depend on an earlier idle UI request completing.
+- The host retains at most one immutable decoded linear full source, before
+  optional camera profile and RAW tone, plus its bounded preview. The full
+  base plus preview budget is 768 MiB. Cache identity includes actual source identity,
+  dimensions and all decoder/lens/WB settings. White balance, headroom, decoder
+  or lens changes cannot reuse an incompatible source. Tone/profile changes
+  use the same canonical transformation order on a cache hit.
+- A temporary source has explicit native dimensions for spatial effects. It
+  cannot be used as full source by the internal engine entry point. Applying
+  nonlinear tone after downsampling is an interaction approximation; canonical
+  refinement and output apply profile/tone to full data before reduction.
+- `memory_report.raw_decode_cache` reports retained base/preview/cap bytes,
+  owner session, hit/miss/decode counters, `source_upload_attempts`, and
+  temporary/native session sizes. Upload attempts count host `engine_open`
+  calls, including temporary inputs; they are not a GPU byte or timing metric.
+  `memory_report {release_raw_cache:true}` releases this derived cache. A later
+  promotion may decode again; it never substitutes cached display pixels.
+
+The application coalesces edits and binds source/print replies to the current
+session, decode revision and visible surface. “Applying decode settings” lasts
+until the matching new image is submitted by the real canvas. Cache-key work,
+disk writes and whole-folder preview preparation do not define completion.
+Discrete tone-only edits use a 120 ms latest-value cadence on a negotiated host;
+other base decode edits and legacy hosts retain 350 ms debounce. RAW pointer
+gestures supersede that cadence (2026-11-11): while held, only recipe/numeric UI
+state changes; pending decode/refinement timers are deferred. Release submits
+the final snapshot once with `preview_long_edge:0` on a capable host, retaining
+the legacy full-decode call shape otherwise. It does not schedule a second
+temporary-to-canonical calculation for the released snapshot. Curves, HSL,
+colour wheels, white balance, RAW light controls and RAW histogram drags share
+this ownership rule. Post-Dev continues to show coalesced previews while held.
+The app's `rawDraftPending` state prevents export/proof from treating the old
+resident decode as current. Each gesture is one undo step; photo/session/host
+epochs reject stale moves and releases. Held numeric arrow keys share this
+rule and commit on keyup, blur or unmount; typed commits, menu choices and
+resets remain discrete changes. After a discrete temporary
+source is drawn, 800 ms without another decode edit permits canonical source
+refinement. A new edit invalidates the old refinement request. Temporary
+images never populate canonical disk caches. Full/proof/export requests with
+progress cancellation check that cancellation before source promotion; an
+already cancelled request does not perform another base decode or upload.
+
+`raw_color` additionally advertises optional `decode.raw_tone.colorBalance`
+(master/shadows/midtones/highlights, hue ±360 degrees, saturation/luminance ±1)
+and `hsl` (red/orange/yellow/green/aqua/blue/purple/magenta, hue ±30 degrees,
+saturation/luminance ±100). Both use encoded ProPhoto coordinates inside the
+ingress pass and return linear float32 radiance before film. HSL extends its
+interval over negative/HDR channels instead of clipping the source to SDR.
+Zero strengths bypass all colour arithmetic. The RAW page displays the whole
+decoded source before film and crop, including the navigator/histogram; this
+view choice never toggles the saved `noFilm` recipe or post-development grade.
+RAW changes coalesce redecode requests and defer film rendering until leaving
+the page. Export continues to use its own frozen recipe and explicit mode.
+
+`auto_raw {session,mode:"tone"|"white_balance"|"curve"}` uses at most 8192
+cached linear RGB samples, captured during the ordinary RAW decode before
+tone, and before/after DCP. Both arrays total at most 192 KiB per RAW session.
+The request does not reopen or decode the file, upload pixels or change the
+session. It returns proposed `raw_tone`, `temperature_k,tint`, or an editable
+monotone `curve.points` in RAW log-light coordinates (`raw_auto_curve` capability).
+Curve analysis includes current six RAW light controls and excludes existing
+curves/colour; only the luminance curve is replaced, other curves remain saved.
+White balance uses a middle-tone grey-world estimate before DCP.
+The UI accepts only a still-current selection/decode snapshot and commits one
+undo entry. Automatic film metering can absorb the global RAW exposure gain.
+Automatic RAW and Post-Dev requests are mutually exclusive; pending redecode
+blocks new automatic requests. Errors restore controls and preserve the recipe.
+
+`crop_frame` advertises native `overscan_follow_crop` (shoot-layer boolean,
+default false on the engine wire). The Windows UI enables it by default for
+single-photo borders: the crop remains the gate image, with the chosen film
+gauge outside it. The cross-film gate dimension/pixel pitch fits that gauge,
+and the along-film dimension follows the crop, without stretching/re-cropping.
+The original strict physical gate is retained when false, and all pairs retain
+the existing strict half-frame path. This changes framing, never measured film
+data. Old sidecars with a held user crop migrate to that crop when opting in.
+
+`hello.view_options` additionally advertises `film_strength` and `hsl_texture`.
+`render_view`, `render_proof`, `export_frame` accept `film_strength` in [0,1],
+default 1 (complete film look, no strength-blend allocation). Blend is in encoded ProPhoto,
+before global Post-Dev/HSL/detail/local masks. Zero uses the decoded float32
+source with identical upstream geometry. The actual physical gate coverage,
+scan registration and paired-gate mapping align it with a framed print;
+outside the gate the printed rebate is retained. Date/shooting-data imprints
+are light exposure added before film development, sharing the original physical
+pipeline with the scene, gate penumbra, scene-dependent gate flare and film edge.
+Desktop views, proofs and exports use that developed print before Post-Dev and
+output conversion. There is no separate neutral reference or decoration overlay.
+The in-picture date follows whole-film strength and disappears at zero; the
+outside-gate rebate remains. Explicit no-film omits both. Date size/brightness
+and custom date/time controls still set the physical imprint exposure/layout.
+Color-film desktop output also applies an edge-aware chroma-only grain finish
+after photograph grading. It preserves each pixel's
+encoded ProPhoto luminance, the physical grain realization and the original
+film/print data. It is skipped for no-film, disabled/zero grain, zero whole-film
+strength, monochrome material and DI. Its strength follows the existing grain
+amount and whole-film amount; no new transport parameter is introduced.
+Per-hole print/grade layers blend before their own grade. DI code export ignores
+the viewing amount; the DI preview supports only 1. Explicit no-film ignores it.
+Changing only amount reuses the negative/print cache, and display cache identity
+includes the amount as well as the AMD-safe format.
+
+Material studies use separate `research_` stock IDs. The desktop catalogue adds
+optional `research`, `instant`, `researchNotes`, `sourceURL`, `createdBy` metadata;
+it is not a new rendering parameter. Trial actions send explicit starting filter
+packs rather than inherit an unrelated stock's balance. Research papers have no
+EDR calibration. An `integral_reflection` profile is a provisional integrated
+reflection-density study: `scan_film` is forced on and DI off at initialization.
+Live requests to disable that stage, enable DI, overscan or date marks are
+rejected before applying the delta. Selectors show red TEST badges and an author
+notice; current Polaroid chemistry is not claimed by the historical T-600 study.
+See `WINDOWS_MATERIAL_STUDIES.md`.
+
+`adjustments.hsl` has optional red/orange/yellow/green/aqua/blue/purple/magenta
+objects, each `hue` [-30,30] degrees, `saturation`/`luminance` [-100,100].
+Adjacent hue centers form continuous triangular ranges; neutral grey is excluded.
+`texture`/`clarity` [-100,100] use bounded eight-neighbor local contrast at
+1.5/12 pixels per 2048 long-edge, with bilinear samples and a midtone clarity
+weight. This is Spektra's own implementation. Detail then HSL run after global
+grade and before local masks/geometry/output. Missing/zero controls skip the
+whole pass; `enabled:false` bypasses it. The same settings persist in recipes,
+undo, batch snapshots and Lighttable developed proofs.
+
+`hello.export_formats` advertises `tiff16`, `tiff8`, `png`, `png16`, `jpeg`,
+and `webp-lossless`. PNG16 consumes native RGB16 samples and writes network-order
+16-bit PNG samples; WebP is opaque RGB8 lossless, exact RGB and ICC/EXIF, with
+a 16383-pixel maximum dimension. File depth is independent of AMD RGBA8 display.
+`export_frame`, `render_proof`, `write_image` and `export_image` accept the
+appropriate additive format values. Proof is before JPEG compression.
+
+`copy_original {source_path,path,recipe,overwrite:false,progress_id?}` copies
+unchanged source bytes plus `<path>.spektra-recipe.json`. Neither destination
+may exist. A changed source, cancellation or copy failure removes only this
+operation's new partial files/companion. Source originals are never changed.
+The companion envelope is `{type:"SpektraRecipe",version:1,source_name,
+source_bytes,sidecar:recipe}`. `read_recipe {path}`, `write_recipe {path,recipe}`
+and `copy_original` with a recipe enforce the same inclusive 8 MiB limit on
+the complete serialized UTF-8 envelope. Oversized recipes are rejected before
+creating either output. The portable JSON is written atomically without
+overwriting an existing file. These methods return no image payload.
+
+The RAW master UI recipe requests `no_film:true`, identity grade and geometry,
+full decoded size and TIFF16. It includes selected RAW decode parameters,
+not a reconstructed mosaic/DNG. Original copy remains the byte-exact RAW.
+Portable recipes omit UI history; bounded `spektraHistory` lives only in the
+app sidecar and is excluded from render/cache identity and external-edit checks.
+
+### Bounded style thumbnails (`render_style_preview`, 2026-11-09)
+
+`hello.methods` advertises `render_style_preview`. It accepts an existing
+canonical single-photo `session`, a frozen `params` object, `adjustments`,
+`geometry`, optional `source_geometry`, `no_film`, `film_strength`, a display
+space (`srgb` or `display-p3`), `generation`, `progress_id`, and integer
+`long_edge` within 64..512. `tier` may only be `live`; the only pixel format
+is `rgba8`. Pairs, temporary RAW inputs, source paths, output paths and proof
+requests are refused. No source decode is started by this method.
+
+The engine samples the decoded linear source into one bounded bilinear RGB
+plane and opens an isolated temporary session with the original native shape
+retained for physical effect scaling. Thumbnail sampling deliberately omits
+the source-size Gaussian prefilter used for final canonical tiers. This is
+style-browsing feedback, not a file proof or a final render/cache entry.
+The small private session owns all parameter changes, development, geometry,
+grade and output conversion; it is released before the reply and never enters
+the host session registry. Parent params, negatives, cached prints and random
+stream are unchanged. Cancellation is attached to the task's token and does
+not cancel the parent editor.
+
+The binary reply follows `render_view`'s `image`/`generation` shape with
+`style_preview:true`, `tier:"live"`, `print_cached:false`, timings and tightly
+packed RGBA8. Both output axes are bounded by `long_edge`; image `geometry`
+describes the applied output transform. The frontend keys and schedules these
+read-only replies separately from ordinary photo thumbnails and rejects old
+photo/decode/edit generations.
+
+`engine/tests/host_style_preview.py` checks generated-source CPU/GPU thumbnails,
+bounded payloads, crop/rotation/flip, unchanged editor params/cache, private
+source/session cleanup, malformed requests, cancellation and recovery.
+
+### Local history metadata (2026-11-09)
+
+The app-owned `spektraHistory` document writes version 2 and continues reading
+version 1. Undo/redo states retain an optional action label; the head stamp
+excludes labels. A separate `snapshots` array holds at most twelve named states
+under a 2 MiB serialized budget, independently of the 2 MiB recent undo/redo
+budget. Each name is trimmed, printable and limited to eighty characters.
+Head mismatch invalidates undo/redo, while named alternatives remain available
+for that photo. Snapshot save/rename/remove use the same atomic per-photo
+writer and edit-memory preference. Restoring a snapshot is one undoable edit;
+history navigation retains its redo branch until a new edit replaces it.
+Neither history labels nor snapshots enter portable recipes or pixel identity.
+
+### Creative display LUT (2026-11-09)
+
+`hello.view_options` advertises `creative_lut`. Optional
+`adjustments.creativeLut` is a self-contained object:
+
+```json
+{"version":1,"name":"Example","kind":"1d","size":2,"inputSpace":"srgb","domainMin":[0,0,0],"domainMax":[1,1,1],"table":[0,0,0,1,1,1],"amount":100}
+```
+
+`kind` is `1d` (size 2..4096) or `3d` (size 2..33). The RGB table contains
+exactly `3*size` or `3*size^3` finite numbers within -16..16. For 3D,
+red changes fastest, then green, then blue. Each domain triple is finite
+within -65536..65536; each maximum must exceed its minimum by at least
+1e-9 and remain distinct in float32. Name is nonempty and at most 120
+characters; amount is finite 0..100. Malformed objects are refused, including
+when Post-Dev is disabled. Missing/null, zero amount, or a standard-domain
+identity table bypass the pass without clipping wide/HDR values.
+
+The pass runs after global grade, detail, local masks and cast correction,
+before grain-chroma finishing, geometry and output conversion. It converts
+encoded ProPhoto to encoded sRGB, clamps table coordinates to the declared
+domain, uses linear 1D/trilinear 3D interpolation, mixes in encoded sRGB by
+amount/100, and converts back. `adjustments.enabled:false` bypasses the pass.
+Preview, proof and file export use this same native implementation on CPU
+FP64 or GPU FP32. This is a display-sRGB creative table, not a log camera,
+DI, material or paper-density table. `.cube` import requires explicit input
+confirmation and embeds table data in styles/sidecars/frozen recipes.
+Tests: `host_creative_lut.py`, `spk_vulkan_view`, `creativeLut.test.ts`.
+
+### Generated-chart self test (2026-11-09)
+
+`hello.methods` advertises `self_test`. Parameters must be `{}`; image paths
+and settings are refused. It creates an isolated native CPU FP64 engine and
+160x120 synthetic linear colour/grey chart, renders, writes PNG8/TIFF16 into
+an owned temporary directory and reads them back. It also checks the current
+GPU when selected. CPU mode reports the GPU check as skipped and never
+changes the device preference. Private sessions/files are released, without
+altering parent params, cached images or the selected photograph.
+
+The JSON-only result has `version:1`, `passed`, `backend`, `width:160`,
+`height:120`, `uses_user_images:false`, `temporary_files_removed`, and
+`entries:[{name,status,detail,ms}]`. Status is `passed`, `skipped` or `failed`;
+any failed entry makes `passed:false`. Cancellation uses the existing task
+token. The UI saves a version-1 `spektra-self-test-report` JSON envelope and
+can include the last report in diagnostics. This small installation check
+does not certify arbitrary RAW cameras, every GPU or large-image capacity.
+Regression: `engine/tests/host_selftest.py`.
+
+### Windows CPU edition (2026-11-09)
+
+The Tauri build feature `cpu-only` pins its effective acceleration policy to
+Off before launching any host. Existing On/Auto preferences cannot override
+it; attempts to select them are refused without writing a preference. Off
+does not rewrite the stored GPU preference either. The app launches the same
+native host with `--cpu` and sets `SPEKTRAFILM_GPU_OUTPUT=0`, so previews,
+physical rendering, postprocess, proofs and exports remain on CPU. The normal
+build retains its established GPU/CPU policy.
+
+The Rust-enriched `hello.acceleration` has additive optional `cpu_only:true`
+for this edition (`false` in normal builds). Its mode is `off` and the actual
+device must be CPU; startup refuses a contradictory host hello. The settings
+page displays the fixed processor instead of a GPU switch. The engine still
+reports `render_core:native-cpu-fp64`, `working_precision:float64`; no physical
+parameter, C image ABI or public engine method changes.
+
+CPU scheduling partitions only independent pixels/complete IIR lines. Default
+worker count uses all logical CPUs on 1..4-CPU machines, otherwise leaves two
+free, capped at 32 including the caller. `SPEKTRAFILM_CPU_THREADS=1..32`
+overrides it. Cost-aware chunks allow long-line preview blurs to run in
+parallel without splitting a recurrence, changing pass order or multiplying
+full-frame buffers. Existing FP64 calculations, random stream and cache keys
+are retained. No extra film/print approximation LUT is enabled. Reference,
+before/after pixel checks and photo timings: `WINDOWS_CPU_PIPELINE_20261109.md`.
+
 The Linux/Windows desktop app is two processes:
 
 - **`spektralab-host`** (`engine/host/`, C++20): owns the engine (`spk_*` C ABI,
@@ -42,6 +453,20 @@ Requests are processed **in order on one worker thread**, except `cancel`,
 `ping` and `shutdown`, which are handled immediately by the reader thread.
 A response may carry a binary payload (pixels, encoded thumbnail).
 
+The Windows editor uses the existing optional `render_view.progress_id` for
+idle full-size refinement (2026-11-11). Each request owns a unique token;
+new edits, parameter gestures, photo changes and RAW/crop transitions request
+`cancel` for that exact session/token. The editor keeps its worker slot until
+the original request settles, rejects late pixels/cache writes after a cancel
+request, and never cancels by an empty token or reuses an old host epoch's token.
+Tokened views emit the ordinary `progress` events for physical development and
+grading/output; `cancel` reaches both physical nodes and output checkpoints.
+Already completed negative/print stages remain available to the next request.
+The host remembers the most recent 256 completed unique task tokens to ignore
+late cancellation races, and closing a session drops its unused pending cancels.
+Older hosts without `hello.methods: ["cancel", ...]` retain serialized work and
+stale-result rejection. No new protocol field or extra renderer is introduced.
+
 Error codes: `bad_request`, `not_found`, `decode_failed`, `engine_error`,
 `unsupported`, `cancelled`, `io_error`, `internal`.
 
@@ -79,12 +504,41 @@ This preserves saturated detail that a matrix followed by clipping loses.
 Returned bytes are explicitly tagged sRGB or Display P3; the browser manages
 the monitor. Recipe-specific size, depth and gamut soft proof remains separate.
 
+**Windows destination policy (2026-11-11).** The shared desktop output override
+uses CAM16-UCS chroma knee `[0.7, 0.995, 6]`, with lightness compression off.
+Chroma below 70% of the destination boundary is unchanged; near-boundary chroma
+rolls off smoothly. `render_source`, mapped `render_view`, file/proof rendering
+and legacy cross-space conversion share this policy on CPU and GPU. A proof
+maps the file once, then displays its quantised codes without a second knee.
+The public/physical engine defaults remain `[0, 1, 6]`; no-display legacy
+RGBA16, legacy same-space pass-through, Cineon/DI codes and `write_image`'s
+already finished pixels retain their contracts. No parameter or recipe field
+is added. Display-cache keys hash the actual host binary and staged resources,
+so the new build cannot reuse old mapped pictures. Generated neutral/moderate/
+saturated ramps and actual files are checked by `host_colour.py` (standard
+library, `--host ... --resources ...`, optionally `--cpu`), alongside the
+independent native view/proof and five-space CPU/GPU numeric comparisons.
+
 `hello.source_formats` optionally advertises the decoded original's transports,
 independently of `view_formats` for processed film pictures. New clients request
-RGBA16 when explicitly advertised, retaining the same precision as the Mac
-original texture. Without this capability they retain the legacy RGBA8 request.
-An explicit format must be honoured; silently returning RGBA8 for an RGBA16
-request is rejected. Cache descriptors include the negotiated source format.
+RGBA16 when explicitly advertised, except for the AMD/Radeon compatibility
+policy below. Without this capability they retain the legacy RGBA8 request.
+An explicit format must be honoured; mismatched response formats are rejected.
+Cache descriptors include the effective negotiated source format.
+
+**Single-RAW neutral reference (2026-11-11).** `pick_neutral` measures a 5×5
+patch in an as-shot, pre-camera-curve/pre-RAW-tone basis. Custom WB precedes
+AHD interpolation, whose decisions cannot be undone by dividing displayed
+RGB by WB multipliers. When the selected decode has custom WB, a camera curve
+or RAW tone, the host uses a matching cached as-shot base or a temporary
+decode with the same RAW mode, decoder and lens options. It uses that base's
+own calibration and scale metadata. The temporary full frame is released
+after sampling; it does not replace the editor, recipe or RAW cache. Ordinary
+as-shot sources still sample their resident pixels. This corrects the actual
+EOS R6 Mark III WB-invariance regression exposed after its calibration update;
+the decoder's AHD and physical models are unchanged. Pair picking retains its
+existing composed-hole calibration/gain path and pre-curve restriction; this
+single-RAW correction does not claim pair WB-invariance coverage.
 
 ## 3. Methods
 
@@ -124,9 +578,20 @@ camera preview carries its own sRGB appearance, not the current film edits.
 White balance at decode (R2): `temperature_k` 2000–50000 and `tint` −150…150
 in the Adobe DNG SDK's definition (Robertson isotherms; tint = −3000 × the
 distance from the Planckian locus in CIE 1960 uv, positive is magenta) — the
-scale Lightroom/ACR use. The camera side is LibRaw's XYZ→camera matrix, so
-`as_shot` → `custom` with the same numbers reproduces As Shot (measured: mean
-difference 0.01/255). Both `compatible16` and `headroom` accept custom RAW white balance; raster inputs reject decode white balance. `lens_correction: true` uses the pinned Lensfun profile when the camera/lens match is unique; missing or ambiguous profiles and non-RAW inputs are explicitly `unsupported`
+scale Lightroom/ACR use. The host prefers a valid LibRaw `cam_xyz`. When it
+is unavailable for a three-channel DNG, the host uses the embedded
+`AnalogBalance × CameraCalibration × ColorMatrix` for each usable illuminant.
+It interpolates two matrices in reciprocal Kelvin when both temperatures
+are known and distinct. Otherwise it uses the first valid matrix.
+The As Shot readout, custom gains and neutral picker share this mapping.
+Without usable calibration the host omits the readout and rejects custom WB.
+
+`as_shot` keeps the decoder's original gains. Re-entering the rounded readout
+as `custom` can change pixels. Each independent As Shot axis uses the
+unrounded value. Both `compatible16` and `headroom` accept custom RAW white
+balance. Raster inputs reject decode white balance.
+
+`lens_correction: true` uses the pinned Lensfun profile when the camera/lens match is unique. Missing or ambiguous profiles and non-RAW inputs are explicitly `unsupported`
 (LibRaw supplies the sensor decode; bundled Lensfun supplies calibration).
 
 Camera curve and imported LCP extensions (2026-10-30): `hello.view_options`
@@ -178,6 +643,12 @@ crop preserves the output dimensions without black borders. The imported
 numbers are saved per photograph; deleting the library copy does not change
 other saved photographs. UI XML intake is limited to 8 MiB and rejects DTDs
 and entities; native normalized LCP requests are bounded to 2 MiB/4096 entries.
+Polynomial coefficients are bounded to ±1e9, matching XML intake; large values
+can be valid with a large focal normalization. Adjacent focal calibrations are
+interpolated in log focal length by evaluating each coordinate map and falloff
+in its own normalization, then blending those physical values. The evaluated
+map/crop and vignetting gain retain finite/range guards; coefficients themselves
+are never clipped or rescaled to force a result.
 Frame export compares both curve and lens snapshots against resident decode
 and privately re-decodes on a mismatch. A failed redecode leaves the previous
 editor session intact. No method writes the original RAW or imported profile.
@@ -188,10 +659,11 @@ What a file is decoded *to* (the engine develops linear ProPhoto RGB, top row fi
 | method | params | result |
 |---|---|---|
 | `open` | `{path, decode?: {raw_mode?: "compatible16"\|"headroom", white_balance?: {mode: "as_shot"\|"custom", temperature_k?, tint?}, lens_correction?: boolean}, params?: <full or partial params JSON>}` | `{session: "<sid>", width, height, kind, metadata, params, detected_input, output_color_space, timings_ms: {decode, open}}` — any other `decode` key is `unsupported` |
-| `redecode` | `{session, decode}` | as `open` (same `session` id, params kept): decode the session's file again with other decode settings. The engine session is replaced; on failure the old one is untouched (R2) |
+| `redecode` | `{session, decode, preview_long_edge?:0\|256..4096}` | as `open` (same `session` id, params kept), plus negotiated temporary-preview/cache diagnostics above; on failure the old one is untouched (R2) |
 | `close` | `{session}` | `{}` |
-| `render_source` | `{session,display:"srgb"\|"display-p3",long_edge?,generation?,format?:"rgba8"\|"rgba16"}` | `{image,generation,source:"decoded"}` + display-encoded current decoded source; film/grade edits do not affect it. Format defaults to RGBA8; negotiated RGBA16 is little-endian UNORM16, 8 bytes/pixel. |
+| `render_source` | `{session,display:"srgb"\|"display-p3",long_edge?,generation?,format?:"rgba8"\|"rgba16",canonical?:boolean}` | `{image,generation,source:"decoded",temporary_preview?}` + display-encoded current decoded source; film/grade edits do not affect it. Format defaults to RGBA8; negotiated RGBA16 is little-endian UNORM16, 8 bytes/pixel. |
 | `pick_neutral` | `{session,x,y,side?:"left"\|"right"}` | `{temperature_k,tint}` from calibrated RAW source, normalized whole-source coordinates and 5×5 patch. Pair requires `side`, rejects gap/edge/other-hole samples, removes that hole's exposure gain, and retains calibration on cache hits. Non-RAW is unsupported. |
+| `camera_exposure_reference` | `{session}` | `{available,source:"embedded-jpeg"\|"none",source_key,ev?,reason?,sample_count?,spread_ev?}` — read-only brightness measurement for a single RAW; advertised in `hello.methods`. |
 | `set_params` | `{session, delta: {...}}` | `{params}` (the delta is applied transactionally: on error the session is unchanged) |
 | `get_params` | `{session}` | `{params}` |
 | `solve` | `{session, target}` | `<spk_solve JSON>` |
@@ -205,6 +677,21 @@ What a file is decoded *to* (the engine develops linear ProPhoto RGB, top row fi
 
 `reprint: true` uses `spk_reprint` (print-side edits only; API-SPEC §2); the host
 falls back to `spk_render` and reports `reprinted: false` when the engine refuses.
+
+`camera_exposure_reference` compares at most 8192 cached samples of the current
+RAW decode (including the selected camera profile and RAW tone) with a proven
+embedded camera JPEG, bounded to 768 pixels on its long edge. It linearizes the
+JPEG's sRGB luminance and estimates a middle-tone exposure ratio. Missing JPEG,
+insufficient unclipped samples, mismatched framing or inconsistent tone response
+returns `available:false` with a reason and no EV. A bitmap thumbnail or a
+decoded substitute cannot satisfy the reference. Public `thumbnail.source`
+retains its existing `"embedded"` spelling. This method neither changes params
+nor decodes/uploads another full RAW. `source_key` identifies the file's
+path/size/mtime, decode options and source dimensions; film parameters do not
+affect it. A changed source is refused rather than paired with old samples.
+Clients must reject replies after a newer edit, source/session, decode or host
+lifetime. Applying a successful result is a separate explicit baseline edit;
+saved previews and exports never invoke this method automatically.
 
 ### Export
 | method | params | result |
@@ -227,6 +714,18 @@ and camera/lens serials. Retention is limited to 16 KiB per tag and 32 KiB total
 unknown tags, MakerNote, GPS, source pointers and stale pixel dimensions are
 excluded. The host rewrites output dimensions and upright orientation. An
 exposure bias of zero remains present.
+
+On Windows, PNG `probe` and `open` also fill missing shooting fields from the
+installed read-only Windows property handler when a bounded Adobe XMP text
+packet is present. Existing eXIf values win, including a zero exposure bias.
+This covers capture date, shutter, aperture, ISO, focal length, 35 mm focal
+length, exposure program and exposure bias; file modification time is never
+used as a capture date. Standard uncompressed Adobe iTXt is supported. Legacy
+tEXt is recognized but fields depend on the installed handler; compressed,
+malformed or oversized packets are skipped, leaving missing metadata absent.
+The gate limits XMP to eight packets and 1 MiB total. Pixel decode and source
+files are unchanged. Windows host/candidate binaries link system `ole32` and
+`propsys`, which are explicitly admitted by the strict DLL dependency check.
 
 Files: every writer embeds an ICC profile for its `color_space` (the bundled
 `io/sRGB.icc`; generated v2 matrix/TRC profiles for Display P3 and ProPhoto),
@@ -275,13 +774,21 @@ The old `render`, `export_image` and `write_image` contracts remain available.
 view transport. `render_view.format` defaults to `rgba8` for older clients;
 `rgba16` is little-endian display-encoded RGBA UNORM16, eight bytes per pixel,
 and its `image.row_bytes` is `width * 8`. The desktop requests 16 bits only
-when advertised, keeps exact codes in a WebGL2 RGBA16UI texture and performs
+when advertised and the active GPU is not AMD/Radeon, keeps exact codes in a WebGL2 RGBA16UI texture and performs
 interpolation in float. Where `drawingBufferStorage` and
 `EXT_color_buffer_float` actually accept RGBA16F, the SDR drawing buffer is
 float16; otherwise it falls back to RGBA8 without prematurely rounding the
 source texture. This is not HDR, nor a claim that a monitor outputs 10 bits.
-Navigation/histogram/thumbnail targets remain small RGBA8 images; source and
-export-proof transports currently remain RGBA8. The print/export computations
+The AMD/Radeon compatibility path requests RGBA8 for both processed views and
+decoded source views. `desktop/src/host/previewFormat.ts` owns this decision;
+display-cache descriptors use the same policy, including original and
+processed snapshots, so old RGBA16 keys cannot warm the AMD-safe path.
+The active native GPU name is used, falling back to the capability GPU name
+only when needed; CPU/build strings do not determine display precision.
+NVIDIA/Intel retain advertised RGBA16. This is a client display policy, not a
+change to native format capabilities or the wire schema.
+Navigation/histogram/thumbnail and export-proof targets remain RGBA8.
+The print/export computations
 and exported bit depth are unaffected by the display buffer choice.
 
 `hello.export_spaces` advertises the supported recipe wire names: `sRGB`,
@@ -631,3 +1138,277 @@ content is limited to requested small JPEG previews, whose temporary files are
 removed after reading. Source photographs and occupied explicit preview paths
 are protected. Access is off initially, rechecked on every tool, and revoking
 it affects the next call without restarting MCP.
+
+### Studio local masks (Windows 1.0.0-win.1; additive protocol 1)
+
+`hello.view_options` advertises `local_masks`. `render_view`, `render_proof`
+and `export_frame` accept optional `adjustments.localMasks`, persisted in the
+same adjustments object and copied into frozen batch/private export snapshots.
+Missing/empty means the previous pixels and render path. The global
+`adjustments.enabled:false` bypasses local adjustments as well.
+
+Each of at most eight masks has `id` (unique nonempty string, <=80 chars),
+`name` (<=100 chars), `kind` (`linear`, `radial`, `brush`), `enabled` and
+`inverted` booleans, `amount`/`feather` in [0,1], normalized `start`/`end`
+points `{x,y}` in [0,1], `radius` in [.002,.4], `strokes`, and `adjustments`.
+The local grade contains eight required numbers: `exposure` [-3,3],
+`contrast`/`brightness` [-50,50], `saturation`/`temperature`/`tint`/
+`highlights`/`shadows` [-100,100]. No local curves or film parameter changes.
+The renderer ignores UI identity/name and rejects malformed render values.
+
+Coordinates refer to the complete rendered print (including a film gate if
+present), before final crop/rotation/flips. Linear coverage decreases from
+start to end, centered at their midpoint; feather spans the fraction of this
+distance. Radial start is the center and end sets ellipse radii, with minimum
+.005 per axis; feather is the soft fraction of each radius. Brush strokes
+store normalized `points` (1..1024), `radius` relative to the shorter print
+side, and boolean `erase`. Max 128 strokes/mask, 8192 points across all masks.
+Derived brush coverage uses a fixed 1024-pixel long edge, bilinearly sampled
+at every print pixel; addition uses max coverage, erasing min(coverage,1-stamp).
+It is independent of preview/export size. UI raster data is never serialized.
+
+After global Layer 2, each mask blends an encoded-ProPhoto local grade into
+the previous result, in list order, then the common geometry/output transform
+runs. Inversion precedes amount. Native GPU preview, navigator/histogram,
+proof and saved files therefore share the same local grade. Print cache and
+measured material data are unchanged. No AI segmentation; creation UI is for
+single photographs. Pair rendering can carry the frozen adjustments but the
+mask authoring controls are disabled in pair mode. Old Mac top-level `masks`
+remain unmodeled/preserved and are not reinterpreted as Studio masks.
+
+Regression: `engine/tests/host_local_masks.py` fails on the previous host
+(`local mask was ignored`) and covers all three shapes, erasing/inversion,
+inactive masks, crop+turn+flip, film/no-film, Post-Dev bypass, TIFF8/16 proof
+equality, private exports, bad requests and print-cache isolation.
+
+## Research instant paper / authored ink (source work, 2026-11-03)
+
+`hello.view_options` adds `instant_paper`, `instant_framing` and `instant_output`. `render_view` accepts optional
+boolean `instant_paper` (default true). False returns the photo alone for
+crop editing and automatic tone measurements. File/proof exports always
+apply the instant output stage, with the user-selected border state. The loaded profile's
+`support: integral_reflection` selects this stage; clients cannot supply a
+paper stock or colour palette to the renderer. No-film and ordinary stocks
+retain their previous output. Legacy 35 mm overscan/date and separate
+print/DI are rejected for integral profiles before mutating session params.
+
+Optional `adjustments.instantNotes` contains `mini` and/or `polaroid600`:
+`{allowImage:false, strokes:[{color:"gold", tip:"paint", width:1,
+points:[[8,76,.85],[40,77,1]]}]}`. Width/XY use physical mm; pressure is
+0.1..1. Colour is gold/silver/black; tip fine/paint/chisel; width 0.2..3 mm.
+At most 128 strokes per format, 2048 points per stroke, 8192 points and
+5000 mm travelled per format. Coordinates must be finite and inside the
+paper. Malformed render data is rejected; UI decoder drops invalid layers.
+Ink defaults to the white margin, with explicit `allowImage` for photo
+signing. It belongs to the output object, independent of Post-Dev enable.
+
+Optional `adjustments.instantFraming` is a per-format object, e.g.
+`{mini:{x:0.6,y:0.4,zoom:2,turns:1,flipH:true}}`. Each placement requires
+finite x/y in 0..1, zoom in 1..8, integer clockwise quarter-turns in 0..3,
+and boolean flipH. Missing placement uses .5/.5/1/0/false. Focus coordinates
+are in the rotated/mirrored photo, after ordinary source geometry. The
+renderer clamps the focus to keep the physical window covered. Paper and
+handwriting stay fixed. Invalid selected-format data is rejected; the UI
+decoder drops invalid format entries. Photo-only `instant_paper:false`
+bypasses this placement too. Export/proof always use it. UI composition uses
+two bounded snapshots on entry and local rAF Canvas2D during gestures, then
+commits framing and optional source-crop reset as one undo step on Save.
+
+Optional `adjustments.instantOutput` is per format:
+`{mini:{border:false,resolution:800,mtf:false}}`. Missing settings preserve
+border=true, resolution=0 (source detail), mtf=false. Border/mtf must be
+booleans; resolution is 0 or an integer 256..4096. MTF=true is supported
+only for historical `polaroid600`, not Instax or ordinary stocks. These
+output settings apply even when Post-Dev enabled=false. They change neither
+the loaded material profiles nor the film/print cache.
+
+Border=false returns the selected rectangular image window with the same
+focus, turns, mirror and photo processing. It does not use the
+`instant_paper:false` editing bypass. Margin ink is hidden but remains saved;
+image signing is included when allowImage=true. Source dimensions describe
+the selected window, and clients retain identity processed geometry. The
+writing/framing dialogs temporarily request border=true without saving it.
+
+Resolution limits only the image-detail working long edge, not final file
+dimensions. The framed image is area-integrated in linear ProPhoto before
+resampling and compositing the unaffected paper/ink. Optional T-600 MTF uses
+the pre-2008 sheet p.3 two-Gaussian fit (.746956 at sigma .061629 mm,
+.253044 at .197801 mm), at up to 32 working px/mm. The fit is approximate
+over 0..3 lp/mm (max absolute MTF residual ~.0081); higher frequencies are
+extrapolated and no modern 600/i-Type/camera calibration is implied.
+
+The paper stage runs after photo grade/local masks/geometry and before output
+resize/colour conversion. It fills the fixed window using the selected
+focus/zoom/orientation without stretching, composites premultiplied ink in
+linear ProPhoto, and leaves ungraded photo pixels unchanged when detail processing is off. Neutral opaque
+paper includes deterministic millimetre surface relief, cut edges and a
+recessed window seal; mini and legacy T-600 have separate surface parameters.
+This is a fixed-light appearance approximation, not measured gloss/BRDF. The bounded
+CPU ink ROI has deterministic pigment/fixed-light finish, then one GPU paper
+pass; no external border images or Python runtime. Frame `source_width` /
+`source_height` describe the complete paper at native scale. Clients display
+that output with identity processed geometry, while preserving the original
+photo geometry for editing. Lighttable uses reflection/front light for the
+complete paper and ink, never the transmission lamp.
+
+Published mini overall/window dimensions: 54x86 / 46x62 mm. Legacy T-600:
+88.9x107.95 / 79.375x79.375 mm. Top placement is inferred (mini ~7 mm from
+official illustration; T-600 equal top/side), not measured factory tolerance.
+Paper gloss/texture, chemistry and metallic BRDF remain uncalibrated. See
+`WINDOWS_MATERIAL_STUDIES.md` and `engine/resources_research/NOTICE.md`.
+Native gates: `gpu_vulkan_instant_paper.cpp`, `host_instant_paper.py`.
+See `WINDOWS_INSTANT_DETAIL.md` for manufacturer sources and reference scope.
+
+## Windows renderer selection (2026-11-10)
+
+One Windows application offers GPU or CPU on every launch. Before selection,
+`host_state` reports `{phase:"choosing",preferred:"on"|"off"}`; neither
+native renderer is initialized. `gpu_acceleration_set({mode})` accepts only
+`on` (GPU) or `off` (native CPU FP64), persists the preference, and starts
+the selected host. Old stored Auto/Hybrid preferences migrate to On; a stored
+Off preference remains Off. The launcher still requires a choice each time.
+Restart requests do not bypass the choosing state.
+
+There is one `HostManager`, one framed request namespace, and only
+`host-state` / `host-event` channels. Settings switches save pending edits,
+then stop and reap the old host before starting the other. Batch export or
+unresolved/unsaved edits refuse a switch. The earlier `cpu_host_*` commands,
+private CPU event channels and background refinement controller are removed.
+There are no separate CPU-only/Hybrid/65-cube product build features.
+
+GPU keeps CPU binary64 setup and uses hardware GPU FP32 image processing for
+previews, proofs and files. CPU passes `--cpu`, enables native binary64 image
+processing, and disables hardware output; it retains the original film,
+print and scan node ordering. Startup validates the selected processor and
+precision instead of trusting a saved label. GPU initialization failure stops
+the failed process before starting CPU, with the actual device and reason
+reported to the UI. No secondary CPU process refines a live GPU preview.
+
+Rust-enriched `hello.acceleration` reports `mode`, `processing_device`,
+`reason` and the existing `cpu_export` availability marker. The marker does
+not select a separate export worker. Actual engine details remain in
+`hello.capabilities.backend`, including working precision and render core.
+The native host's top-level `hello.backend.api` is `cpu` or `vulkan`.
+
+View/file requests use the selected host and retain its process-local session
+ID when applicable. Files freeze source path, decode/pair, physical params,
+adjustments and geometry before queuing. `export_frame`, `render_proof`
+and `export_cineon` require the frozen `source_path`. Host switches invalidate old sessions and pending render
+generations before re-opening the current source. Native cancellation still
+checks node/chunk boundaries, including independent IIR lines.
+
+### Runtime device-memory recovery (2026-11-22)
+
+On Windows, a failed GPU render reporting `VK_ERROR_OUT_OF_DEVICE_MEMORY`
+(`VkResult -2`) or the native compatible-heap memory-budget error transitions
+the shared worker to native CPU FP64. The GPU process is stopped and reaped
+before CPU startup; no concurrent GPU/CPU pipelines are retained. System commit
+shortages, host-memory errors (`VkResult -1`), cancellation, file failures and
+device-lost errors are not classified as device-memory recovery.
+
+The editor retains its current in-memory sidecar and reopens the selected
+source on `host-state: ready`. A complete frozen `export_frame`, `render_proof`
+or `export_cineon` request is replayed once without its expired process-local
+`session`. Source/decode/pair, physical parameters, adjustments, geometry,
+seed, original dimensions, encoding/ICC, quality and overwrite policy are
+retained. CPU output is selected; Cineon omits the output-processor override.
+Subsequent files during recovery also use private frozen source requests so
+an old GPU session ID cannot alias an unrelated CPU session. No resolution
+reduction or material-profile modification is performed.
+
+Successful replay adds the desktop-only result field
+`render_fallback: {from:"gpu",to:"cpu",reason:string}`. Native processing and
+output-device fields still report the actual renderer. `hello.acceleration`
+keeps the user's GPU preference and reports CPU plus the reason. An explicit
+GPU/CPU selection resets recovery. The UI shows compact CPU status and puts
+details in a help bubble. CPU FP64 and GPU FP32 do not promise bit identity.
+
+The original request deadline covers readiness, recovery and replay. An
+expired caller does not abandon a half-completed host transition. A tracked
+progress-ID cancellation received during recovery prevents replay; after
+replay begins it is forwarded as `session:"", progress_id` to the private CPU
+job. A repeated memory failure on CPU is returned without a retry loop.
+
+### Stable stochastic effects in both choices
+
+`hello.view_options: stochastic_seed` advertises optional uint32
+`stochastic_seed` on view/file requests. It seeds glare and non-exact grain;
+exact grain retains its original stream. Omission preserves the native old
+behavior. Seed changes invalidate the applicable cache.
+
+The desktop derives the seed for both renderer choices using FNV-1a over the
+UTF-16 code units of the lowercased, slash-normalized source path, with initial
+value 2166136261 and multiplier 16777619 modulo 2^32. Preview and frozen file
+requests share it, so comparing processors does not also choose a new random
+realization. This does not claim GPU FP32/CPU FP64 pixel equality or alter
+material data. Both choices retain the shared desktop grain-chroma output
+repair; the physical negative and raw C ABI model stay at their own boundary.
+
+### Developer-only native CPU print-table experiment
+
+Production defaults `SPEKTRALAB_EXPERIMENTAL_CPU_PRINT_LUT65=OFF`, compiling
+out the lookup body and its capability declaration. Desktop launch also
+removes inherited `SPEKTRAFILM_CPU_PRINT_LUT`, and CPU startup refuses a
+backend advertising the print approximation. A stale environment setting
+cannot silently replace the CPU original pipeline.
+
+A developer native host explicitly built with
+`SPEKTRALAB_EXPERIMENTAL_CPU_PRINT_LUT65=ON` may additionally opt in using
+`SPEKTRAFILM_CPU_PRINT_LUT=65` before process start. It samples native density
+-> scan XYZ into a 65³ cube-root table and uses FP64 local cubic interpolation.
+Later glare/gamut/scanner/output stages retain their positions. Enlarger
+defocus, overscan, masks, DI/inversion, striped runs and diagnostic stage dumps
+retain precise processing. Domain admission and cache identity remain explicit.
+
+Such experimental CPU processes advertise
+`capabilities.backend.experimental_features: ["cpu_print_lut65"]`, optional
+`print_approximation`, and distinct `math_mode`. Float64 storage is not a
+claim of bit-exact physical parity with the table enabled. This remains a
+native development experiment, not a settings toggle or packaged edition.
+Historical quality measurements: `WINDOWS_CPU_PRINT_LUT65_20261109.md`.
+Current user-visible behavior: `WINDOWS_UNIFIED_RENDERING_20261110.md`.
+
+## Optional research-film spatial detail (source work, 2026-11-03)
+
+`hello.view_options: material_detail` advertises per-stock
+`adjustments.materialDetail: {stock:{resolution:0,mtf:false}}`. Only the five
+non-instant added research films are eligible: Double-X 5222, Phoenix Gen 1,
+Ortho Plus 80, Velvia 50 and Delta 3200. Resolution is 0 or an integer
+256..8192; default 0/false keeps the original path. MTF=true is accepted only
+for Double-X and Velvia 50; no curves are invented for the others. Instants
+use their separate `instantOutput` contract. All settings are independent of
+Post-Dev enabled and leave material profile arrays and params unchanged.
+
+The loaded engine stock and current-tier film-plane mm/pixel are trusted
+internal inputs, not caller-provided host fields. The engine restores source
+shape/overscan pitch even on print-cache hits, so switching live/full/live
+does not reuse the previous tier's scale. Source crop/turn/mirror retain the
+physical pixel pitch; final output resizing does not redefine the negative.
+
+Optional processing area-integrates the selected image in linear ProPhoto,
+applies a three-Gaussian signed approximation (up to 128 working px/mm),
+and returns to the same file dimensions before output colour conversion.
+The signed PSF retains published mid-frequency contrast enhancement and can
+overshoot edges; it is an output research approximation, not complete
+emulsion/camera/scanner parity. Existing couplers and USM can compound it.
+No-film/ordinary stocks keep their existing pixels. Single-photo use only.
+`Research-spatial-response.json` records source hashes, chart nodes, units,
+fit residuals and unmeasured tails. See `WINDOWS_INSTANT_DETAIL.md`.
+
+
+## Windows upstream feature negotiation — 2026-11-22
+
+`hello.capabilities.backend.upstream_20261122` enables the fields documented
+in API-SPEC §21. Native params_schema (including defaults/ranges) is the
+authoritative wire. New scene curves, masks, watermarks, lens/diffusion/leak
+controls are available on native Vulkan and CPU64. The host installs scene
+mask planes before rendering a matching stamp. Portable PNG logos are embedded
+RGBA8 assets; finished logos travel in adjustments, negative logos in the
+SHOOT field scene_watermarks. Recipes and private batch sessions keep these
+assets, with no dependency on an original PNG path. Cineon requires the
+negative-stage logo. See API-SPEC §21 for bounds and stage ordering.
+
+Custom RAW white_balance optionally supports independent temperature_as_shot
+and tint_as_shot booleans, resolved from the target camera metadata. The
+existing transport/schema version remains 1; capability negotiation protects
+older hosts.

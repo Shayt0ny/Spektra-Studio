@@ -1,0 +1,19 @@
+.histogram-tools .histogram-clipping-buttons { display:flex; align-items:center; justify-content:space-between; gap:4px; font-size:10px; }
+.histogram-clipping-buttons .btn { padding:3px 5px; font-size:10px; }
+.histogram-clipping-buttons [aria-pressed=true] { color:var(--accent,#a8caff); border-color:currentColor; }
+.histogram-drag { position:relative; height:90px; margin:7px 0 3px; background:#111; cursor:ew-resize; touch-action:none; overflow:hidden; }
+.histogram-drag.disabled { cursor:default; }
+.histogram-drag > .histogram { position:static; width:100%; height:85px; }
+.histogram-zones { position:absolute; inset:0; display:flex; pointer-events:none; }
+.histogram-zones span { flex:1; border-right:1px solid #ffffff0c; }
+.histogram-drag:not(.disabled):hover .histogram-zones .active { background:#ffffff12; }
+.histogram-region-label { text-align:center; }
+.capture-info { margin-top:8px; padding-top:6px; border-top:1px solid var(--border,#ffffff16); font-size:10px; }
+.capture-info summary { display:flex; align-items:center; gap:7px; cursor:pointer; color:var(--text-dim,#aaa); }
+.capture-info summary::before { content:'▸'; flex:none; }
+.capture-info[open] summary::before { content:'▾'; }
+.capture-info-summary { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.capture-info dl { margin:8px 0 2px; }
+.capture-info dl>div { display:grid; grid-template-columns:56px minmax(0,1fr); gap:7px; margin:4px 0; }
+.capture-info dt { color:var(--text-dim,#aaa); }
+.capture-info dd { margin:0; overflow-wrap:anywhere; user-select:text; }

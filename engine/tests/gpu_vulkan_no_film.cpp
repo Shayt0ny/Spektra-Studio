@@ -44,13 +44,14 @@ void exercise(const std::string& resources) {
     check(view::render(session.get(), q, recovered, e), e);
     worst=0; bool exercised_headroom=false;
     for (size_t i=0; i<pixels.size(); ++i) {
-        const double c=std::max(0.,encode(pixels[i]));
-        const auto expected=quant(std::pow(std::pow(c,2.2)/16,1./2.2));
+        // Input is known scene-linear ProPhoto. Four stops divides radiance
+        // by 16 before its specified 1.8/toe OETF, not an unrelated gamma 2.2.
+        const auto expected=quant(encode(std::max(0.,double(pixels[i]))/16));
         const auto actual=code(recovered,(i/3)*4+i%3);
         worst=std::max(worst,std::abs(int(actual)-int(expected)));
         if (pixels[i]>1) {
             exercised_headroom=true;
-            check(actual>quant(std::pow(1./16,1./2.2))+1000, "decoded highlights were clipped before exposure");
+            check(actual>quant(encode(1./16))+1000, "decoded highlights were clipped before exposure");
         }
     }
     check(exercised_headroom && worst<=4, "no-film exposure disagrees with scalar oracle: "+std::to_string(worst));

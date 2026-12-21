@@ -10,6 +10,24 @@ const native = { width: 6000, height: 4000 };
 const crop = { ...GEOMETRY_DEFAULT, crop: { x: .1, y: .1, width: .6, height: .7 }, angle: 3, quarterTurns: 1, flipH: true };
 
 describe('the camera gate and date back contract', () => {
+  it('keeps a custom local date/time through unrelated edits and recipe round trips', () => {
+    const saved = newSidecar();
+    saved.params = { ...saved.params, dateBack: { ...saved.params.dateBack, active: true,
+      ...{ customDateTime: '2026-11-02T18:45', content: 'date_time' } } };
+    const restored = decodeSidecar(JSON.parse(JSON.stringify(encodeSidecar(saved))));
+    const resolved = resolveFilmEdgeParams(restored.params, GEOMETRY_DEFAULT,
+      { datetime_original: '2020-01-03T08:10:00' }, catalog, native);
+    expect(fullDelta(resolved)).toHaveProperty('date_imprint_text', "'26 11 2 18:45");
+    const edited = resolveFilmEdgeParams({ ...resolved, exposureCompensationEV: 2 }, GEOMETRY_DEFAULT,
+      { datetime_original: '2020-01-03T08:10:00' }, catalog, native);
+    expect(fullDelta(edited)).toHaveProperty('date_imprint_text', "'26 11 2 18:45");
+  });
+  it('supports a time-only imprint without changing the saved size', () => {
+    const p = { ...FILM_PARAMS_DEFAULT, dateBack: { ...FILM_PARAMS_DEFAULT.dateBack, active: true, size: 1.7,
+      ...{ customDateTime: '2026-11-02T18:45', content: 'time' } } };
+    const resolved = resolveFilmEdgeParams(p, GEOMETRY_DEFAULT, null, catalog, native);
+    expect(fullDelta(resolved)).toMatchObject({ date_imprint_text: '18:45', date_imprint_size: 1.7 });
+  });
   it('bypasses the film edge and date back without losing normal crop, rotation or saved parameters', () => {
     const p = structuredClone(FILM_PARAMS_DEFAULT);
     p.filmEdge.active = true; p.dateBack.active = true;
@@ -42,7 +60,7 @@ describe('the camera gate and date back contract', () => {
     expect(resolved).toMatchObject({ filmEdge: { edgeText: 'KODAK 400TX', fNumber: 4 }, dateBack: { text: "'26 10 1", framing: expect.any(String) } });
   });
   it('holds a physical gate ratio, with post geometry identity and original crop retained in the sidecar', () => {
-    const p = { ...FILM_PARAMS_DEFAULT, filmEdge: { ...FILM_PARAMS_DEFAULT.filmEdge, active: true, format: '135_half' } };
+    const p = { ...FILM_PARAMS_DEFAULT, filmEdge: { ...FILM_PARAMS_DEFAULT.filmEdge, active: true, followCrop:false, format: '135_half' } };
     const g = gateFramed(crop, p.filmEdge, native);
     expect(g.crop.width * native.width / (g.crop.height * native.height)).toBeCloseTo(4 / 3, 8);
     expect(sourceGeometryFor(p, g)).toBe(g);

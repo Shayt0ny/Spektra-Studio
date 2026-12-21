@@ -64,7 +64,9 @@ export function parseLcp(name: string, xml: string): ImportedLensProfile {
   };
   const number = (e: Element, key: string, fallback: number) => {
     const s = direct(e, key); if (s === null) return fallback;
-    const n = Number(s); if (!s.trim() || !Number.isFinite(n) || Math.abs(n) > 1e6) throw new Error('number'); return n;
+    // Long zoom profiles can have very large coefficients paired with a large
+    // focal normalization. Judge the evaluated map in the host, not k alone.
+    const n = Number(s); if (!s.trim() || !Number.isFinite(n) || Math.abs(n) > 1e9) throw new Error('number'); return n;
   };
   const child = (e: Element, key: string) => {
     const root = [...e.children].find((c) => c.localName === 'Description') ?? e;

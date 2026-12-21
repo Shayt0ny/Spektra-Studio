@@ -33,6 +33,13 @@ const mac = {
 };
 
 describe('sidecar', () => {
+  it('retains optical filter and paper grade through a portable recipe round trip', () => {
+    const source=newSidecar();
+    source.params={...source.params,diffusionActive:true,diffusionStrength:.4,paperGrade:3.5};
+    const decoded=decodeSidecar(JSON.parse(JSON.stringify(encodeSidecar(source))));
+    expect(decoded.params).toMatchObject({diffusionActive:true,diffusionStrength:.4,paperGrade:3.5});
+    expect(decodeSidecar({params:{diffusionStrength:'1',diffusionActive:'true'}}).params).toMatchObject({diffusionActive:false,diffusionStrength:.25,paperGrade:2});
+  });
   it('round-trips the actual RAW decoder policy and rejects unknown policies', () => {
     const decoded = decodeSidecar({ decode: { rawDecoder: 'candidate' } });
     expect(decoded.decode.rawDecoder).toBe('candidate');
@@ -134,4 +141,26 @@ describe('sidecar', () => {
     expect(out).not.toHaveProperty('heldCrop');
     expect(out).not.toHaveProperty('solvedEV');
   });
+});
+
+it('keeps unknown edit fields while respecting explicit deletions and array replacement', () => {
+  const s = decodeSidecar({
+    decode: { rawDecoder: 'libraw', futureDecode: 7, rawTone: { futureTone: { level: 3 } } },
+    adjustments: { futureGrade: [1,2], curves: { futureModel: 8 }, localMasks: [] },
+    geometry: { futurePerspective: { shift: 2 }, intendedSize: [800,600], lockedRatio: 2 },
+    heldCrop: { futureAspect: true },
+  });
+  delete s.decode.rawDecoder;
+  delete s.adjustments.localMasks;
+  s.geometry = newSidecar().geometry;
+  const saved = encodeSidecar(s);
+  expect(saved.decode).toMatchObject({ futureDecode: 7, rawTone: { futureTone: { level: 3 } } });
+  expect(saved.decode).not.toHaveProperty('rawDecoder');
+  expect(saved.adjustments).toMatchObject({ futureGrade: [1,2], curves: { futureModel: 8 } });
+  expect(saved.adjustments).not.toHaveProperty('localMasks');
+  expect(saved.geometry).toMatchObject({ futurePerspective: { shift: 2 } });
+  expect(saved.geometry).not.toHaveProperty('intendedSize');
+  expect(saved.geometry).not.toHaveProperty('lockedRatio');
+  expect(saved.heldCrop).toMatchObject({futureAspect:true});
+  expect(s.adjustments).not.toHaveProperty('futureGrade');
 });

@@ -5,6 +5,7 @@ import { GEOMETRY_DEFAULT } from '../src/shared/geometry';
 import { StockCatalog } from '../src/shared/stocks';
 import { DEFAULT_RECIPES } from '../src/export/recipes';
 import { newPair } from '../src/shared/pair';
+import { renderSeed } from '../src/host/renderSeed';
 import type * as PlatformModule from '../src/platform';
 import type * as FsModule from 'node:fs/promises';
 
@@ -57,7 +58,7 @@ describe('agent saved display mode', () => {
     expect(w.gate.noFilm).toBe(true);
     for (const method of ['render_view', 'export_frame']) {
       expect(fake.result.mock.calls.find(([name]) => name === method)?.[1]).toMatchObject({ no_film: true,
-        geometry: saved.geometry, source_geometry: GEOMETRY_DEFAULT, adjustments: { exposure: .75 } });
+        geometry: saved.geometry, source_geometry: GEOMETRY_DEFAULT, adjustments: { exposure: .75 }, stochastic_seed: renderSeed(path) });
     }
   });
 
@@ -65,7 +66,7 @@ describe('agent saved display mode', () => {
     await workspace().call('export_image', { path });
     expect(fake.request.mock.calls[0]?.[0]).toBe('export_frame');
     expect(fake.request.mock.calls[0]?.[1]).toMatchObject({ no_film: true,
-      geometry: saved.geometry, source_geometry: GEOMETRY_DEFAULT, adjustments: { exposure: .75 } });
+      geometry: saved.geometry, source_geometry: GEOMETRY_DEFAULT, adjustments: { exposure: .75 }, stochastic_seed: renderSeed(path) });
   });
 
   it('refuses ordinary preview and export on an old host before any render or output write', async () => {

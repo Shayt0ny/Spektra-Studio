@@ -9,6 +9,7 @@ import { FrameDecoder, encodeFrame } from '../../src/shared/framing';
 const dir = process.env.SPEKTRALAB_HOST_DIR;
 const python = process.env.SPEKTRALAB_TEST_PYTHON;
 const exe = dir ? join(dir, 'spektralab-host.exe') : '';
+const resources = dir ? join(dir, existsSync(join(dir, 'host', 'engine')) ? 'host/engine' : 'engine') : '';
 test.skip(!dir || !python || !existsSync(exe), 'requires staged Vulkan host and Pillow Python');
 
 function crc32(data: Buffer) {
@@ -60,7 +61,7 @@ test('the 73 MP display preview uploads UNORM16 without a full float32 copy', as
 test('native graded UNORM16 display agrees with export regardless of browser P3 reporting', async ({ page }) => {
   const work = mkdtempSync(join(tmpdir(), 'spektralab-colour-'));
   const path = join(work, 'patches.png'); png(path);
-  const process = spawn(exe, ['--resources', join(dir!, 'engine')], { stdio: ['pipe', 'pipe', 'ignore'] });
+  const process = spawn(exe, ['--resources', resources], { stdio: ['pipe', 'pipe', 'ignore'] });
   const decoder = new FrameDecoder();
   let next = 1;
   const pending = new Map<number, (r: { header: Record<string, unknown>; payload: Uint8Array }) => void>();

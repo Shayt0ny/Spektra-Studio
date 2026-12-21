@@ -2,7 +2,7 @@
 // Copyright (C) 2026 shayt0ny
 // One producer at a time, including cancellation: a stale RAW must release
 // its private host frame before another producer can begin.
-export interface ReviewImage { bitmap: ImageBitmap; width: number; height: number; kind: 'camera' | 'developed' }
+export interface ReviewImage { bitmap: ImageBitmap; width: number; height: number; kind: 'camera' | 'developed'; medium?: 'instant' }
 export interface ImageLease { image: ReviewImage; release(): void }
 interface Entry { image: ReviewImage; bytes: number; refs: number }
 type Loader = (signal: AbortSignal) => Promise<ReviewImage>;
@@ -21,6 +21,12 @@ export class ReviewImagePool {
   retainOwner() { clearTimeout(this.cleanup); }
   releaseOwner() { this.cleanup = setTimeout(() => this.dispose(), 0); }
   get status() { return { bytes: this.bytes, entries: this.cache.size, active: this.active ? 1 : 0, queued: this.queue.length }; }
+  // Selection changes should promote the existing request, never drop its last
+  // consumer or restart the RAW producer.
+  promote(key: string, priority: number) {
+    const task = this.tasks.get(key);
+    if (task) task.priority = Math.max(task.priority, priority);
+  }
   async acquire(key: string, loader: Loader, signal: AbortSignal, priority = 0): Promise<ImageLease> {
     if (this.closed || signal.aborted) throw cancelled();
     const cached = this.cache.get(key);
@@ -45,6 +51,11 @@ export class ReviewImagePool {
         done = true; signal.removeEventListener('abort', abort); request.users--;
         if (!request.users && this.tasks.get(key) === request) {
           request.controller.abort(); this.tasks.delete(key);
+          if (request !== this.active) {
+            const index = this.queue.indexOf(request);
+            if (index >= 0) this.queue.splice(index, 1);
+            request.reject(cancelled());
+          }
         }
         if (error) reject(error); else resolve(this.lease(entry!));
       };
@@ -68,9 +79,12 @@ export class ReviewImagePool {
   }
   private pump() {
     if (this.active || this.closed) return;
-    this.queue.sort((a, b) => b.priority - a.priority);
-    const task = this.queue.shift(); if (!task) return;
-    if (task.controller.signal.aborted) { task.reject(cancelled()); this.pump(); return; }
+    if (!this.queue.length) return;
+    // Preserve FIFO order among equal priorities in a single walk.
+    let next = 0;
+    for (let i = 1; i < this.queue.length; i++)
+      if (this.queue[i]!.priority > this.queue[next]!.priority) next = i;
+    const task = this.queue.splice(next, 1)[0]!;
     this.active = task;
     void (async () => {
       try {

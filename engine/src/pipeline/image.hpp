@@ -1,7 +1,9 @@
 // image.hpp -- a tap: device memory plus the shape that gives it meaning.
 //
-// Every buffer in a render is tightly packed float32, row-major, channels
-// innermost. There is no stride and no padding, and that is worth stating
+// Logical buffer offsets use tightly packed float32 ABI units, row-major,
+// channels innermost. The native CPU executor retains doubles behind the
+// opaque handle; bytes() is not its resident/storage byte count. There is no
+// stride and no padding in the logical image, and that is worth stating
 // because it is what lets `n_threads = h * w` index every kernel the same way.
 // The one exception is the rgba16 result, whose rows are aligned so the canvas
 // can draw them in place (`gpu::Gpu::texture`).

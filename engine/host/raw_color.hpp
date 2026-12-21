@@ -11,11 +11,13 @@ struct RawColor {
     std::array<std::array<double,3>,4> zones{};
     std::array<std::array<double,3>,8> bands{};
     bool balance_active=false,hsl_active=false;
+    double saturation=0,vibrance=0;
     static double number(const spk::Json& j,const char* key,double limit){
         const auto& v=j.at(key);if(v.is_null())return 0;double n=v.as_double();
         if(!v.is_number()||!std::isfinite(n)||std::abs(n)>limit)throw std::runtime_error("RAW colour: invalid control value");return n;
     }
     explicit RawColor(const spk::Json& tone){
+        saturation=number(tone,"saturation",100)/100;vibrance=number(tone,"vibrance",100)/100;
         const auto& cb=tone.at("colorBalance");const auto& hsl=tone.at("hsl");
         if((!cb.is_null()&&!cb.is_object())||(!hsl.is_null()&&!hsl.is_object()))throw std::runtime_error("RAW colour: expected an object");
         const char* names[]={"master","shadows","midtones","highlights"};
@@ -34,7 +36,7 @@ struct RawColor {
     static double encode(double v){return v<1./512?16*v:std::pow(v,1./1.8);}
     static double decode(double v){return v<1./32?v/16:std::pow(v,1.8);}
     std::array<double,3> apply(std::array<double,3> linear) const {
-        if(!balance_active&&!hsl_active)return linear;
+        if(!balance_active&&!hsl_active&&saturation==0&&vibrance==0)return linear;
         std::array<double,3> c={encode(linear[0]),encode(linear[1]),encode(linear[2])};
         if(balance_active){
             const double l=.2126*c[0]+.7152*c[1]+.0722*c[2],mid=.3857;
@@ -61,6 +63,12 @@ struct RawColor {
                 n=h<60?std::array<double,3>{cc,x,0}:h<120?std::array<double,3>{x,cc,0}:h<180?std::array<double,3>{0,cc,x}:h<240?std::array<double,3>{0,x,cc}:h<300?std::array<double,3>{x,0,cc}:std::array<double,3>{cc,0,x};
                 for(size_t ch=0;ch<3;ch++)c[ch]=low+span*(n[ch]+m);
             }
+        }
+        if(saturation!=0||vibrance!=0){
+            double l=.2126*c[0]+.7152*c[1]+.0722*c[2],hi=*std::max_element(c.begin(),c.end()),lo=*std::min_element(c.begin(),c.end());
+            double chroma=hi>1e-6?std::clamp((hi-lo)/hi,0.,1.):0;
+            double strength=(1+saturation)*(1+vibrance*.75*(1-chroma)*(1-chroma));
+            for(double& v:c)v=l+(v-l)*strength;
         }
         for(size_t ch=0;ch<3;ch++)linear[ch]=decode(c[ch]);return linear;
     }

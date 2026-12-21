@@ -6,6 +6,12 @@ import type { Stock, StockCatalog } from './stocks.ts';
 import { GEOMETRY_DEFAULT, constrained, isIdentity, outputSize, type Geometry, type Size } from './geometry.ts';
 
 export const EDGE_FORMATS = [
+  {id:"135_sprocket",label:"Sprocket Rocket",long:72,short:36,gauge:"135",panoramic:true},
+  {id:"8_super",label:"Super 8",long:5.79,short:4.01,gauge:"super8"},
+  {id:"16_super",label:"Super 16",long:12.35,short:7.50,gauge:"16mm"},
+  {id:"35_4perf",label:"35mm · 4-perf",long:24.89,short:18.67,gauge:"35mm_motion"},
+  {id:"65_5perf",label:"70mm · 5-perf",long:52.63,short:23.01,gauge:"65mm"},
+  {id:"65_15perf",label:"70mm · 15-perf",long:70.41,short:52.63,gauge:"65mm"},
   { id: '135', label: '135', long: 36, short: 24, gauge: '135' },
   { id: '135_half', label: 'Half frame', long: 24, short: 18, gauge: '135' },
   { id: '120_645', label: '645', long: 56, short: 41.5, gauge: '120' },
@@ -44,6 +50,7 @@ export function geometryInNegative(p: FilmParams, gate?: FeatureGate, noFilm = f
   return !noFilm && (edgeEffective(p.filmEdge, gate) || dateEffective(p.dateBack, p.filmEdge, gate));
 }
 export function gateFramed(g: Geometry, edge: FilmEdgeSettings, size: Size, landscape?: boolean): Geometry {
+  if(edge.followCrop&&!edge.pair)return g;
   const f = edgeFormat(edge.format);
   if (!f || !(size.width > 0 && size.height > 0)) return g;
   const along = edge.pair ? 37 : f.long, across = edge.pair ? 24 : f.short;
@@ -62,6 +69,15 @@ export function captureDate(text: string | undefined, order: string): string {
   if (year <= 1800 || month < 1 || month > 12 || day < 1 || day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return '';
   const yy = `'${String(year % 100).padStart(2, '0')}`;
   return order === 'us' ? `${month} ${day} ${yy}` : `${yy} ${month} ${day}`;
+}
+/** Camera clock values stay local; parsing as UTC would move some dates. */
+export function dateBackText(d: DateBackSettings, metadata: FileMetadata | null): string {
+  if (d.face === 'data') return shootingText(metadata);
+  const clock = d.customDateTime ?? metadata?.datetime_original;
+  const date = captureDate(clock, d.order);
+  const match = /[T\s](\d{2}):(\d{2})/.exec(clock ?? '');
+  const time = date && match && Number(match[1]) < 24 && Number(match[2]) < 60 ? `${match[1]}:${match[2]}` : '';
+  return d.content === 'time' ? time : d.content === 'date_time' ? [date, time].filter(Boolean).join(' ') : date;
 }
 export function shootingText(m: FileMetadata | null): string {
   if (!m) return '';
@@ -104,7 +120,7 @@ export function resolveFilmEdgeParams(p: FilmParams, geometry: Geometry, metadat
   const cut = native ? outputSize(geometry, native) : null;
   return { ...p, filmEdge: { ...f, edgeText: edgeText(catalog.stock(p.filmStock), f.format), fNumber: metadata?.aperture ?? 0,
     framing: framingKey(geometry) }, dateBack: { ...p.dateBack, camera, dataText,
-    text: p.dateBack.face === 'data' ? dataText : captureDate(metadata?.datetime_original, p.dateBack.order),
+    text: dateBackText(p.dateBack, metadata),
     framing: isIdentity(geometry) ? '' : framingKey(geometry),
     frameScale: cut && native ? Math.max(cut.width, cut.height) / Math.max(native.width, native.height) : 1 } };
 }

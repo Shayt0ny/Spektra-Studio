@@ -6,12 +6,13 @@ import type { HelloResult } from '@shared/protocol';
 import type * as SessionModule from './session';
 
 const fake = vi.hoisted(() => ({
+  solve: vi.fn(),
   latitude: vi.fn(), save: vi.fn(async () => ''), load: vi.fn(async () => null as unknown),
   setParams: vi.fn(async (_sid: string, _delta: unknown) => ({})), render: vi.fn(async () => ({ width: 6, height: 4,
     data: new Uint8Array(96), colorSpace: 'sRGB', tier: 'preview', reprinted: false, ms: 1 })),
 }));
 vi.mock('../host/client', () => ({ HostCallError: class extends Error {}, host: () => ({
-  sceneLatitude: fake.latitude, setParams: fake.setParams, render: fake.render,
+  solve: fake.solve, sceneLatitude: fake.latitude, setParams: fake.setParams, render: fake.render,
   close: async () => {}, open: async () => ({ session: 's2', width: 6, height: 4, kind: 'raw' }),
   thumbnail: async () => { throw new Error('No fixture thumbnail'); },
 }) }));
@@ -38,6 +39,7 @@ function reply(h = 0, sh = 0): LatitudeReply {
 beforeEach(async () => {
   vi.useFakeTimers(); vi.resetModules(); vi.clearAllMocks();
   vi.spyOn(performance, 'now').mockReturnValue(10_000);
+  fake.latitude.mockReset();
   fake.latitude.mockImplementation(async (_sid, req) => reply(req.highlight_pull_back, req.shadow_pull_back));
   fake.load.mockResolvedValue(null);
   session = await import('./session');
@@ -49,6 +51,77 @@ beforeEach(async () => {
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('Scene Placement lifecycle', () => {
+  it('adapts measured scene exposure atomically without changing RAW, materials, effects, crop or grade', async () => {
+    const initial = structuredClone(state().sidecar);
+    initial.params.autoExposure = false;
+    session.sessionStore.setState({ badge: 'full', sidecar: initial });
+    const r = reply();
+    r.fit.highlight.scene_extreme_ev = 2; r.fit.highlight.medium_boundary_ev = 4;
+    r.fit.shadow.scene_extreme_ev = -6; r.fit.shadow.medium_boundary_ev = -5;
+    fake.latitude.mockResolvedValue(r);
+    expect(await session.adaptScene()).toBe(true);
+    const next = state().sidecar;
+    expect(next.params.exposureBaselineEV).toBe(1.25);
+    expect(next.params.sceneLatitude.active).toBe(false);
+    expect(next.params.effects).toEqual(initial.params.effects);
+    expect(next.params.filmStock).toBe(initial.params.filmStock); expect(next.params.printStock).toBe(initial.params.printStock);
+    expect(next.decode).toEqual(initial.decode); expect(next.adjustments).toEqual(initial.adjustments); expect(next.geometry).toEqual(initial.geometry);
+    expect(state().undo).toHaveLength(1);
+    session.undo(); expect(state().sidecar.params.exposureBaselineEV).toBe(initial.params.exposureBaselineEV);
+    expect(state().sceneAdaptation.message).toBe('');
+  });
+  it('freezes the existing auto meter before applying a relative scene exposure shift', async () => {
+    const hello = { methods: ['scene_latitude', 'solve'] } as HelloResult;
+    session.sessionStore.setState({ hello, badge: 'full' });
+    fake.solve.mockResolvedValue({ solved_params: { exposure_compensation_ev: 1 } });
+    const r = reply();r.fit.highlight.scene_extreme_ev = 3;r.fit.highlight.medium_boundary_ev = 4;
+    r.fit.shadow.scene_extreme_ev = -5;r.fit.shadow.medium_boundary_ev = -5;
+    fake.latitude.mockResolvedValue(r);
+    expect(await session.adaptScene()).toBe(true);
+    expect(state().sidecar.params).toMatchObject({ autoExposure: false, exposureBaselineEV: 1.25 });
+  });
+  it('does not apply a late adaptation after an intervening edit and retains edits on a failed probe', async () => {
+    const initial = structuredClone(state().sidecar);initial.params.autoExposure = false;
+    session.sessionStore.setState({ badge: 'full', sidecar: initial });
+    let finish!: (r: LatitudeReply) => void;
+    fake.latitude.mockImplementationOnce(() => new Promise<LatitudeReply>(resolve => { finish = resolve; }));
+    const task = session.adaptScene();
+    session.setParams(p => ({ ...p, scannerUnsharpAmount: .3 }));
+    finish(reply(4));expect(await task).toBe(false);
+    expect(state().sidecar.params.exposureBaselineEV).toBe(0);expect(state().sidecar.params.scannerUnsharpAmount).toBe(.3);
+    expect(state().sceneAdaptation.busy).toBe(false);
+    await vi.advanceTimersByTimeAsync(50);
+    fake.latitude.mockRejectedValueOnce(new Error('probe failed'));
+    const before = state().sidecar, history = state().undo.length;
+    expect(await session.adaptScene()).toBe(false);expect(state().sidecar).toBe(before);expect(state().undo).toHaveLength(history);
+    expect(state().sceneAdaptation.message).toContain('probe failed');
+  });
+  it('ignores a completed proposal after switching photographs', async () => {
+    const initial = structuredClone(state().sidecar);initial.params.autoExposure = false;
+    session.sessionStore.setState({ badge: 'full', sidecar: initial });
+    let finish!: (r: LatitudeReply) => void;
+    fake.latitude.mockImplementationOnce(() => new Promise<LatitudeReply>(resolve => { finish = resolve; }));
+    const task = session.adaptScene();
+    session.sessionStore.setState({ selection: '/owned/new.ARW', engineSession: 's2' });
+    finish(reply(4)); expect(await task).toBe(false);
+    expect(state().sidecar).toBe(initial);expect(state().undo).toHaveLength(0);expect(state().sceneAdaptation.message).toBe('');
+  });
+  it('refuses flat or invalid measurements without writing or leaving the action busy', async () => {
+    const initial = structuredClone(state().sidecar);initial.params.autoExposure = false;
+    session.sessionStore.setState({ badge: 'full', sidecar: initial });
+    const r = reply();r.fit.highlight.scene_extreme_ev = -4;r.fit.shadow.scene_extreme_ev = -4;
+    fake.latitude.mockResolvedValue(r);
+    const before = state().sidecar;
+    expect(await session.adaptScene()).toBe(false);expect(state().sidecar).toBe(before);expect(state().undo).toHaveLength(0);
+    expect(state().sceneAdaptation.message).toContain('Too little tonal variation');expect(state().sceneAdaptation.busy).toBe(false);
+  });
+  it('applies the measured automatic suggestion in one undo step without changing profiles or Post-Dev', async () => {
+    await session.refreshLatitude(); const before = structuredClone(state().sidecar);
+    expect(session.autoPlaceScene()).toContain('Automatic placement applied');
+    expect(state().sidecar.params.sceneLatitude).toMatchObject({ active: true, highlightPullBack: 4, shadowPullBack: 0 });
+    expect(state().sidecar.adjustments).toEqual(before.adjustments); expect(state().sidecar.params.filmStock).toBe(before.params.filmStock);
+    expect(state().undo).toHaveLength(1); session.undo(); expect(state().sidecar.params.sceneLatitude).toEqual(before.params.sceneLatitude);
+  });
   it('clamps a slider with the measured window locally and sends the solved curve without another probe', async () => {
     await session.refreshLatitude();
     expect(session.placementReady()).toBe(true);

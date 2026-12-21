@@ -10,7 +10,7 @@ const fake = vi.hoisted(() => ({ key: vi.fn(), read: vi.fn(), peek: vi.fn(), for
   write: vi.fn(async (_key: string, _image: RgbaImage, _options: { retain: boolean }) => true),
   open: vi.fn(), close: vi.fn(), render: vi.fn(), source: vi.fn(), load: vi.fn() }));
 vi.mock('./displayCache', () => ({ displayCacheKey: fake.key, readDisplayCache: fake.read, writeDisplayCache: fake.write,
-  forgetDisplayMemoryCache: fake.forget, peekDisplayCache: fake.peek }));
+  forgetDisplayMemoryCache: fake.forget, peekDisplayCache: fake.peek, setDisplayCacheForegroundBusy: vi.fn() }));
 vi.mock('../host/client', () => ({ HostCallError: class extends Error {}, host: () => ({ open: fake.open, renderView: fake.render, renderSource: fake.source,
   setParams: async () => ({}), close: fake.close, thumbnail: async () => { throw new Error('No embedded fixture'); } }) }));
 vi.mock('../platform', () => ({ platform: () => ({ log: vi.fn(), sidecarLoad: fake.load, sidecarSave: async () => '', setTitle: async () => {} }),
@@ -39,6 +39,65 @@ beforeEach(async () => {
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
 describe('persistent display warmup', () => {
+  it('does no cache identity I/O or writeback for temporary RAW source and film feedback', async () => {
+    await session.select('/owned/temporary.NEF'); await settle();
+    fake.key.mockClear(); fake.write.mockClear();
+    fake.render.mockImplementation(async (_sid: string, tier: string) => ({ ...picture('temporary-print'), temporaryPreview: true, tier, ms: 1 }));
+    fake.source.mockResolvedValue({ ...picture('temporary-source'), temporaryPreview: true });
+    session.noteDisplaySpace('display-p3'); await settle();
+    expect(frames.frameImages.print?.temporaryPreview).toBe(true); expect(frames.frameImages.original?.temporaryPreview).toBe(true);
+    expect(fake.key).not.toHaveBeenCalled(); expect(fake.write).not.toHaveBeenCalled();
+  });
+  it('commits native print and source without waiting for cache identity I/O, and discards obsolete deferred writes', async () => {
+    const keys: { descriptor: DisplayCacheDescriptor; finish: (key: string) => void }[] = [];
+    fake.key.mockImplementation((descriptor: DisplayCacheDescriptor) => new Promise<string>((finish) => keys.push({ descriptor, finish })));
+    const opening = session.select('/owned/key-io.NEF'); await settle();
+    expect(fake.render).toHaveBeenCalled(); expect(fake.source).toHaveBeenCalled();
+    expect(frames.frameImages.print?.colorSpace).toBe('native');
+    expect(frames.frameImages.original?.colorSpace).toBe('source');
+    await opening;
+    fake.write.mockClear();
+    session.setAdjustments((a) => ({ ...a, exposure: 1.25 })); await settle();
+    expect(fake.render).toHaveBeenCalledTimes(2);
+    for (const { descriptor, finish } of keys) finish(JSON.stringify(descriptor));
+    await settle();
+    const printWrites = fake.write.mock.calls.filter(([key]) => JSON.parse(key).kind === 'print');
+    expect(printWrites).toHaveLength(1);
+    expect(JSON.parse(printWrites[0]![0]).configuration.adjustments.exposure).toBe(1.25);
+  });
+  it('does not cache an old decode under rejected lens settings when the film is reprinted', async () => {
+    await session.select('/owned/a.ARW'); await settle();
+    fake.write.mockClear();
+    session.sessionStore.setState({ decodeError: 'lens calibration failed', sidecar: { ...state().sidecar,
+      decode: { ...state().sidecar.decode, lensCorrection: true } } });
+    await session.requestPrint(); await vi.advanceTimersByTimeAsync(450);
+    expect(fake.write).not.toHaveBeenCalled();
+    expect(state().decodeError).toBe('lens calibration failed');
+  });
+  it('requests the decoded original after a print-cache restart even when the initial source read failed', async () => {
+    fake.read.mockImplementation(async (key: string) => JSON.parse(key).kind === 'print' ? picture('cached-print') : null);
+    let finish!: (reply: ReturnType<typeof native>) => void;
+    fake.open.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    fake.source.mockRejectedValueOnce(new Error('transient readback failure'));
+    const opening = session.select('/owned/restarted.ARW'); await settle();
+    expect(frames.frameImages.print?.colorSpace).toBe('cached-print');
+    expect(frames.frameImages.original).toBeNull();
+    finish(native()); await opening; await settle();
+    expect(frames.frameImages.original).toBeNull();
+    session.sessionStore.setState({ view: { fit: false, zoom: 1, cx: .5, cy: .5 } });
+    session.setOriginal(true); await settle();
+    expect(fake.source).toHaveBeenLastCalledWith('s1', expect.objectContaining({ long_edge: 0 }));
+    expect(frames.frameImages.original?.colorSpace).toBe('source');
+    expect(state().showingOriginal).toBe(true);
+  });
+  it('uses the AMD safe format for both display-cache keys and never requests the old 16-bit keys', async () => {
+    session.sessionStore.setState({ hello: { ...hello, backend: { api: 'vulkan', device_name: 'AMD Radeon RX 6600' }, source_formats: ['rgba8', 'rgba16'] } });
+    await session.select('/owned/sony-a7c-ii.ARW'); await vi.advanceTimersByTimeAsync(450);
+    const descriptors = fake.key.mock.calls.map(([d]) => d as DisplayCacheDescriptor);
+    expect(descriptors.some((d) => d.kind === 'print')).toBe(true);
+    expect(descriptors.some((d) => d.kind === 'original')).toBe(true);
+    for (const d of descriptors) expect(d.configuration).toMatchObject({ format: 'rgba8' });
+  });
   it('keys the original cache by source precision independently of film formats', async () => {
     session.sessionStore.setState({hello:{...hello,source_formats:['rgba8','rgba16']}});
     await session.select('/owned/source16.ARW');
@@ -106,14 +165,14 @@ describe('persistent display warmup', () => {
     expect(descriptors.find((d) => d.kind === 'print')).toMatchObject({ sources: ['/owned/a.ARW'], configuration: { format: 'rgba16', tier: 'full',
       adjustments: expect.any(Object), params: expect.any(Object), sourceGeometry: GEOMETRY_DEFAULT, geometry: GEOMETRY_DEFAULT } });
   });
-  it('writes only a completed full fit view under the key acquired before its native request', async () => {
+  it('writes only a completed full fit view under its captured render snapshot, without a foreground key barrier', async () => {
     await session.select('/owned/a.ARW'); await settle(); fake.write.mockClear();
     const events: string[] = [];
     fake.key.mockImplementation(async (d: DisplayCacheDescriptor) => { events.push(`key:${d.kind}`); return `snapshot:${d.kind}`; });
     fake.render.mockImplementation(async (_sid: string, tier: string) => { events.push(`render:${tier}`); return { ...picture('full'), tier, ms: 1 }; });
     await vi.advanceTimersByTimeAsync(450);
-    expect(events.indexOf('key:print')).toBeLessThan(events.indexOf('render:full'));
-    expect(fake.write).toHaveBeenCalledWith('snapshot:print', expect.objectContaining({ colorSpace: 'full' }), { retain: true });
+    expect(events.indexOf('key:print')).toBeGreaterThan(events.indexOf('render:full'));
+    expect(fake.write).toHaveBeenCalledWith('snapshot:print', expect.objectContaining({ colorSpace: 'full' }), expect.objectContaining({ retain: true,disk:true,family:expect.any(String) }));
     fake.write.mockClear(); session.setView({ fit: false, zoom: 1 }); await vi.advanceTimersByTimeAsync(450);
     expect(fake.write).not.toHaveBeenCalled();
   });
@@ -126,14 +185,14 @@ describe('persistent display warmup', () => {
     })![0];
     fake.peek.mockImplementation((key: string) => key === fullKey ? picture('resident-full') : null);
     fake.write.mockClear(); await session.requestPrint();
-    expect(fake.write.mock.calls.find(([, image]) => 'tier' in image && image.tier === 'live')?.[2]).toEqual({ retain: false });
+    expect(fake.write.mock.calls.find(([, image]) => 'tier' in image && image.tier === 'live')?.[2]).toMatchObject({ retain: false,disk:false });
 
     // The screen may still show a full image, but an exposure edit needs its
     // own exact-key live preview until that new full snapshot exists.
     session.sessionStore.setState({ sidecar: { ...state().sidecar,
       adjustments: { ...state().sidecar.adjustments, exposure: 0.75 } } });
     fake.write.mockClear(); await session.requestPrint();
-    expect(fake.write.mock.calls.find(([, image]) => 'tier' in image && image.tier === 'live')?.[2]).toEqual({ retain: true });
+    expect(fake.write.mock.calls.find(([, image]) => 'tier' in image && image.tier === 'live')?.[2]).toMatchObject({ retain: true,disk:false });
   });
 
   it('drops live and same-source camera RAM before retaining the full picture', async () => {

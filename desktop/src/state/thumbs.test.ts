@@ -27,6 +27,29 @@ describe('thumbnail invalidation', () => {
 });
 
 describe('thumbnail scheduling', () => {
+  it('holds queued thumbnails during the launch choice even when selection releases its own pause', async () => {
+    fake.thumbnail.mockResolvedValue({}); fake.url.mockResolvedValue('blob:ready');
+    const { thumbs } = await import('./thumbs');
+    thumbs.setHostReady(false); thumbs.setPaused(true); thumbs.get('/waiting'); thumbs.setPaused(false);
+    expect(fake.thumbnail).not.toHaveBeenCalled();
+    thumbs.setHostReady(true); await new Promise(r => setTimeout(r, 0));
+    expect(fake.thumbnail).toHaveBeenCalledExactlyOnceWith('/waiting', 320);
+    expect(thumbs.get('/waiting')).toBe('blob:ready');
+  });
+
+  it('retries an interrupted thumbnail on the selected worker without caching the old failure', async () => {
+    let fail!: (error: Error) => void;
+    fake.thumbnail.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; })).mockResolvedValue({});
+    fake.url.mockResolvedValue('blob:new-worker');
+    const { thumbs } = await import('./thumbs');
+    thumbs.get('/interrupted'); thumbs.setHostReady(false); fail(new Error('old worker stopped'));
+    await new Promise(r => setTimeout(r, 0));
+    expect(fake.thumbnail).toHaveBeenCalledTimes(1);
+    thumbs.setHostReady(true); await new Promise(r => setTimeout(r, 0));
+    expect(fake.thumbnail).toHaveBeenCalledTimes(2);
+    expect(thumbs.get('/interrupted')).toBe('blob:new-worker');
+  });
+
   it('pauses queued work without duplicating or replacing the two active requests', async () => {
     const finishes: (() => void)[] = [];
     fake.thumbnail.mockImplementation(() => new Promise((resolve) => finishes.push(() => resolve({}))));

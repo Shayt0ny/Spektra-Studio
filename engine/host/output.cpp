@@ -12,6 +12,7 @@
 #include "colour.hpp"
 #include "json.hpp"
 #include "platform.hpp"
+#include "pipeline/view.hpp"
 
 
 namespace spkhost {
@@ -70,7 +71,7 @@ bool OutputTransform::fetch(spk_engine* engine, const std::string& src, const st
     uint32_t count = 0;
     // The print already has its shoulder; destination chroma mapping must
     // not compress lightness a second time, matching the Mac output policy.
-    const char* gamut = "{\"lightness_compression_active\":false}";
+    const char* gamut = spk::view::kOutputGamutPolicy;
     if (spk_output_transform(engine, src.c_str(), dst.c_str(), gamut, &json, &cmax, &count) != SPK_OK) {
         error = spk_last_error(engine);
         return false;

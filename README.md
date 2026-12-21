@@ -7,11 +7,20 @@ Spektra Studio 是由 **shayt0ny** 维护的非官方 Windows 分支，基于
 继承 [Andrea Volpato / spektrafilm](https://github.com/andreavolpato/spektrafilm)
 的光谱胶片与印相模型，并继续完善 Windows 上的兼容性、交互、观片和导出体验。
 
-**当前本分支版本：1.0.10-win.1 · Windows x64 · 苹果石墨暗色界面**
+**2026 年 12 月 21 日构建 · Windows x64 · 程序版本 1.1.1**
 
-[下载与发布](https://github.com/YZH2006517/SpektraLab-Windows-NANATATA/releases) ·
-[本次更新公告](GITHUB_RELEASE_1.0.10_zh-CN.md) ·
-[使用与版本说明](WINDOWS_STUDIO_1.0.10.md) ·
+[下载与发布](https://github.com/Shayt0ny/Spektra-Studio/releases) ·
+[本次更新说明](RELEASE_NOTES_1.1.1_20261221_zh-CN.md) ·
+[精修与沉浸选片](WINDOWS_STUDIO_UI_20261221.md) ·
+[上游整合与RAW拖动修复](WINDOWS_UPSTREAM_INTEGRATION_20261111.md) ·
+[CPU／GPU 整合与新增功能](WINDOWS_UNIFIED_RENDERING_20261110.md) ·
+[原生 CPU FP64 与拖动优化](WINDOWS_CPU_FP64.md) ·
+[CPU 高精度准备与默认 GPU 导出](WINDOWS_GPU_EXPORT.md) ·
+[默认开启 GPU、AMD／集显与内存复核](WINDOWS_GPU_DEFAULT_ON.md) ·
+[GPU 导出低内存回收](WINDOWS_GPU_EXPORT_LOW_MEMORY.md) ·
+[RAW 预览修复](WINDOWS_RAW_PREVIEW_FEEDBACK.md) ·
+[上次更新公告](GITHUB_RELEASE_1.0.10_zh-CN.md) ·
+[即时相纸与胶片细节](WINDOWS_INSTANT_DETAIL.md) ·
 [研究材料说明](WINDOWS_MATERIAL_STUDIES.md) ·
 [源码构建](BUILD_WINDOWS_R4.md) ·
 [作者与来源](AUTHORS_WINDOWS.md)
@@ -43,7 +52,37 @@ Spektra Studio 是由 **shayt0ny** 维护的非官方 Windows 分支，基于
 是胶卷与电影印片的不同搭配，不是把某个组合整体叫作“5207”。左栏的折叠快捷
 组合可用于保存这些搭配，切换时保留你的 RAW、曝光和其他编辑。
 
-## 1.0.10 这次更新了什么
+## 1.1.1：RAW 松手处理与相纸显影选项
+
+RAW 按住拖动或长按方向键时只更新数值，松手／松键后处理最终值一次；
+HSL、曲线和色轮不会被首个中间值打断。显影后调色保留连续预览。
+新增暗角作用范围、平均／中位数测光、相纸反差和显影耗竭，默认值保持原有结果。
+R6 III／X-E5输入兼容、过期精化取消、GPU失效处理和目标色域映射同步完善。
+详细范围与验证边界见[1.1.1说明](WINDOWS_STUDIO_1.1.1.md)。
+
+## 1.0.12：RAW 影调反馈与后台缓存（历史）
+
+调整 RAW 时先显示较小的交互预览，再按完整数据精化；最终配光、软打样和
+导出保留原算法。忙碌提示等对应画布实际绘制后结束，旧回复不能覆盖后续编辑。
+仅影调变化复用有界 RAW 基底，后台显示缓存让位于前台，避免反复全目录扫描。
+已在三款尼康 NEF 上验证补全后像素与原完整流程一致；滤镜材料数据未改，性能
+测量条件与限制见[本轮说明](WINDOWS_STUDIO_1.0.12.md)。
+
+## 1.0.11：相纸与胶片的空间细节
+
+即时相纸新增纸边开关和照片细节上限，取景、旋转、镜像与手写继续联动。
+细节处理只作用于照片窗口，保持输出文件尺寸，纸边和笔迹保持清楚。
+历史 T-600 可选按纸面毫米计算的响应参考；Double-X 5222 与 Velvia 50 则按
+各自负片平面的厂家图表处理。Phoenix、Ortho Plus 80、Delta 3200 在资料不足
+的部分提供手动细节选择。每款独立保存，均可撤销。
+
+参考选项不默认开启，普通胶片和相纸保持原有材料数据。研究材料仍有光谱代理、
+纸白与表面未标定的限制；图表读数、处理尺度及检验范围见
+[完整说明](WINDOWS_STUDIO_1.0.11.md)。
+本轮同时修正 Instax 的部分厂家染料图读数，历史 T-600 的同源代理同步更新；
+这两款仍为测试配置，详见[色调核查](WINDOWS_INSTANT_COLOUR_AUDIT.md)。
+
+## 1.0.10：图窗取景与材料整理
 
 ### 拍立得终于可以自己选构图
 
@@ -207,14 +246,14 @@ Windows 采用 **C++／Vulkan 原生显影＋React／Tauri 桌面界面**，通�
 
 ## 下载、解压与第一次使用
 
-在仓库 [Releases](https://github.com/YZH2006517/SpektraLab-Windows-NANATATA/releases)
-选择对应版本；附件是否已上传以发布页为准。本地生成包与 GitHub 上传是两个步骤。
+在 [Spektra Studio 发布页](https://github.com/Shayt0ny/Spektra-Studio/releases)
+按构建日期选择 **20261221**。只使用软件时，下载下表第一项即可。
 
 | 文件 | 用途 | 大小 |
 | --- | --- | --- |
-| `Spektra-Studio-1.0.10-win.1-Windows-x64.zip` | Windows x64 便携版 | 60.9 MiB |
-| `Spektra-Studio-1.0.10-win.1-Source.zip` | 本版对应源码及依赖来源 | 105.4 MiB |
-| `Spektra-Studio-1.0.10-win.1-SHA256SUMS.txt` | 两个压缩包的校验值 | 文本 |
+| `Spektra-Studio-1.1.1-20261221-win64.zip` | Windows x64 便携版 | 约 73 MiB |
+| `Spektra-Studio-1.1.1-20261221-win64-Source.zip` | 本版对应源码及依赖来源 | 约 65 MiB |
+| `Spektra-Studio-1.1.1-20261221-win64-SHA256SUMS.txt` | 两个压缩包的校验值 | 文本 |
 
 1. 完全退出旧版，将新 ZIP **完整解压到一个新目录**。
 2. 双击 `Spektra Studio.exe`，保留全部 DLL、`host` 和 `agents`。
@@ -234,8 +273,8 @@ Windows x64、可用的 Vulkan 显卡驱动和 WebView2 运行时是运行环境
 在 PowerShell 中核对下载文件：
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\Spektra-Studio-1.0.10-win.1-Windows-x64.zip
-Get-FileHash -Algorithm SHA256 .\Spektra-Studio-1.0.10-win.1-Source.zip
+Get-FileHash -Algorithm SHA256 .\Spektra-Studio-1.0.12-win.1-Windows-x64.zip
+Get-FileHash -Algorithm SHA256 .\Spektra-Studio-1.0.12-win.1-Source.zip
 ```
 
 将结果与同版本 `SHA256SUMS.txt` 比较。便携包内另有逐文件 `FILES.sha256`、
@@ -247,7 +286,15 @@ Get-FileHash -Algorithm SHA256 .\Spektra-Studio-1.0.10-win.1-Source.zip
 这版继续使用 **Standard 颗粒、既有彩噪修复与补偿 FP32 光谱累加**，未接入 Fotu。
 补偿 FP32 不等于全程 FP64，也不意味着整个渲染管线已达到双精度误差水平。
 
-1.0.10 发行前的检查：
+1.0.12 检查：前端 **661 通过／1 可选跳过**，原生 **61／61**，Rust **33 通过**
+（另有 1 项内部子进程夹具按设计忽略），浏览器 **6 个不同场景**。3 款 NEF／12 组
+影调的完整输出哈希与旧版一致，更多细节见 [RAW 修复记录](WINDOWS_RAW_PREVIEW_FEEDBACK.md)。
+
+1.0.11 历史检查：前端 **634 通过／1 可选跳过**，原生 **61／61**，界面及真实 RAW
+联动 **16／16**。新增常量 RGB、白边独立性、厂家染料图读点，以及五款研究胶片
+空间细节的缓存／预览／软打样／TIFF 一致性检查；完整记录随便携包提供。
+
+1.0.10 发行前的检查（保留历史记录）：
 
 | 检查 | 结果／范围 |
 | --- | --- |

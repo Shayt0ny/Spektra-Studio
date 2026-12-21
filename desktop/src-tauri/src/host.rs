@@ -1,6 +1,7 @@
 //! The engine host as a child process (HOST-PROTOCOL.md).
 //!
-//! One `spektralab-host` per app. The core owns its lifetime: it spawns it,
+//! One shared preview/export host. The core owns its lifetime:
+//! it spawns the worker,
 //! says `hello`, relays requests from the webview with a request-id map, turns
 //! unsolicited frames into Tauri events, and restarts it when it dies — a GPU
 //! driver fault takes down the host, not the window holding the user's edits.
@@ -82,6 +83,7 @@ struct Conn {
 struct Pending {
     waiter: oneshot::Sender<Reply>,
     _lease: Option<Arc<crate::workspace::Guard>>,
+    _ticket: Option<Arc<crate::render_recovery::Ticket>>,
 }
 
 #[derive(Default)]
@@ -132,11 +134,16 @@ pub struct HostManager {
     restarts: Mutex<Vec<Instant>>,
     state_tx: watch::Sender<Value>,
     launch: Mutex<Option<Launch>>,
+    cpu_fallback: AtomicBool,
+    fallback_reason: Mutex<String>,
+    recovery_jobs: crate::render_recovery::RecoveryJobs,
 }
 
 impl HostManager {
     pub fn new(app: AppHandle<Wry>) -> Arc<Self> {
-        let (state_tx, _) = watch::channel(json!({"phase": "starting"}));
+        let preferred=app.path().app_data_dir().map(|root|crate::render_device::read(&root)).unwrap_or_default();
+        let initial=if cfg!(windows){json!({"phase":"choosing","preferred":preferred})}else{json!({"phase":"starting"})};
+        let (state_tx, _) = watch::channel(initial);
         Arc::new(Self {
             app,
             conn: tokio::sync::Mutex::new(None),
@@ -150,6 +157,8 @@ impl HostManager {
             restarts: Mutex::new(Vec::new()),
             state_tx,
             launch: Mutex::new(None),
+            cpu_fallback:AtomicBool::new(false),fallback_reason:Mutex::new(String::new()),
+            recovery_jobs: Default::default(),
         })
     }
 
@@ -196,13 +205,21 @@ impl HostManager {
 
     async fn start_inner(self: &Arc<Self>) {
         if self.shutting_down.load(Ordering::SeqCst) { return; }
-        let launch = match resolve_launch(&self.app) {
+        let mut launch = match resolve_launch(&self.app) {
             Ok(l) => l,
             Err(reason) => {
                 self.set_state(json!({"phase": "failed", "reason": reason, "detail": ""}));
                 return;
             }
         };
+        let mode=self.app.path().app_data_dir().map(|root|crate::render_device::read(&root)).unwrap_or_default();
+        let use_cpu=cfg!(windows)&&(mode==crate::render_device::Acceleration::Off||self.cpu_fallback.load(Ordering::SeqCst));
+        if use_cpu&&!launch.mock {
+            let Some(_renderer)=crate::render_device::cpu_renderer(&launch.program)else{
+                self.set_state(json!({"phase":"failed","reason":"The bundled CPU renderer is missing. Reinstall the complete package.","detail":""}));return;
+            };
+            crate::render_device::cpu_arguments(&mut launch.args);
+        }
         log::info!(target: "host", "launching {:?} {:?} ({})", launch.program, launch.args, launch.origin);
         *self.launch.lock().unwrap() = Some(launch.clone());
 
@@ -218,6 +235,8 @@ impl HostManager {
             cmd.args(["--log-level", &config.level]);
             if config.per_node { cmd.env("SPEKTRAFILM_NODE_TIMINGS", "1"); }
             else { cmd.env_remove("SPEKTRAFILM_NODE_TIMINGS"); }
+            // “CPU 原管线”不能被上一次实验留下的环境变量偷换成近似版。
+            crate::render_device::configure_environment(cmd.as_std_mut(),use_cpu);
         }
         #[cfg(windows)]
         {
@@ -301,12 +320,21 @@ impl HostManager {
         }
 
         // hello
-        match self.request_inner("hello", json!({}), Vec::new(), HELLO_TIMEOUT, None).await {
+        match self.request_inner("hello", json!({}), Vec::new(), HELLO_TIMEOUT, None, None).await {
             Ok((header, _)) if header["ok"] == json!(true) => {
                 let mut hello = header["result"].clone();
                 if launch.mock {
                     hello["mock"] = json!(true);
                 }
+                if let Some(reason)=crate::render_device::initialization_error(&hello){
+                    self.fail_and_kill(reason).await;return;
+                }
+                if cfg!(windows)&&!launch.mock {
+                    if let Some(reason)=crate::render_device::selected_processor_error(&hello,use_cpu){
+                        self.fail_and_kill(reason).await;return;
+                    }
+                }
+                if cfg!(windows){hello["acceleration"]=json!({"mode":mode,"processing_device":hello["capabilities"]["backend"]["processing_device"],"reason":self.fallback_reason.lock().unwrap().clone(),"cpu_export":crate::render_device::cpu_renderer(&launch.program).is_some()});}
                 self.set_state(json!({"phase": "ready", "hello": hello}));
             }
             Ok((header, _)) => {
@@ -329,6 +357,14 @@ impl HostManager {
         // Bump the generation first so the exit watcher does not restart it.
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.stop_child().await;
+        if !self.cpu_fallback.load(Ordering::SeqCst)
+            &&self.app.path().app_data_dir().map(|p|crate::render_device::read(&p)!=crate::render_device::Acceleration::Off).unwrap_or(true)
+            &&self.launch.lock().unwrap().as_ref().is_some_and(|l|!l.mock&&crate::render_device::cpu_renderer(&l.program).is_some()){
+            self.cpu_fallback.store(true,Ordering::SeqCst);*self.fallback_reason.lock().unwrap()=reason.clone();
+            self.set_state(json!({"phase":"restarting","reason":"GPU unavailable; starting CPU preview","attempt":0}));
+            let expected=self.generation.load(Ordering::SeqCst);
+            let me=Arc::clone(self);tauri::async_runtime::spawn(async move{me.start_generation(Some(expected)).await});return;
+        }
         self.set_state(json!({"phase": "failed", "reason": reason, "detail": detail}));
     }
 
@@ -386,6 +422,11 @@ impl HostManager {
         if self.shutting_down.load(Ordering::SeqCst) {
             return;
         }
+        if !self.cpu_fallback.load(Ordering::SeqCst)
+            &&self.app.path().app_data_dir().map(|p|crate::render_device::read(&p)!=crate::render_device::Acceleration::Off).unwrap_or(true)
+            &&self.launch.lock().unwrap().as_ref().is_some_and(|l|!l.mock&&crate::render_device::cpu_renderer(&l.program).is_some()){
+            self.cpu_fallback.store(true,Ordering::SeqCst);*self.fallback_reason.lock().unwrap()=reason.clone();
+        }
         let attempt = {
             let mut r = self.restarts.lock().unwrap();
             let now = Instant::now();
@@ -411,18 +452,31 @@ impl HostManager {
     /// Restart on request (menu: Restart Render Service). Resets the budget.
     pub async fn restart(self: &Arc<Self>) {
         let _transition = self.transition.lock().await;
+        if self.state()["phase"]=="choosing" { return; }
         self.restarts.lock().unwrap().clear();
         self.generation.fetch_add(1, Ordering::SeqCst);
-        self.stop_child().await;
         self.set_state(json!({"phase": "restarting", "reason": "restart requested", "attempt": 0}));
+        self.stop_child().await;
         self.start_inner().await;
+    }
+
+    pub async fn set_acceleration(self:&Arc<Self>,mode:crate::render_device::Acceleration)->Result<(),String>{
+        let _transition=self.transition.lock().await;
+        let root=self.app.path().app_data_dir().map_err(|e|e.to_string())?;crate::render_device::save(&root,mode)?;
+        self.cpu_fallback.store(false,Ordering::SeqCst);self.fallback_reason.lock().unwrap().clear();
+        self.restarts.lock().unwrap().clear();
+        self.generation.fetch_add(1,Ordering::SeqCst);
+        self.set_state(json!({"phase":"restarting","reason":"renderer selected","attempt":0}));
+        // 先等旧进程真的退出，再叫醒另一条管线；后台养两套引擎太费内存了。
+        self.stop_child().await;
+        self.start_inner().await;Ok(())
     }
 
     pub async fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
         let _ = tokio::time::timeout(
             Duration::from_secs(2),
-            self.request_inner("shutdown", json!({}), Vec::new(), Duration::from_secs(2), None),
+            self.request_inner("shutdown", json!({}), Vec::new(), Duration::from_secs(2), None, None),
         )
         .await;
         self.stop_child().await;
@@ -430,15 +484,19 @@ impl HostManager {
 
     /// A request from the webview: waits for the host to be ready first, so a
     /// call made during a restart lands on the new host instead of failing.
-    pub async fn request(&self, method: &str, params: Value, payload: Vec<u8>, timeout: Duration,
+    pub async fn request(self: &Arc<Self>, method: &str, mut params: Value, payload: Vec<u8>, timeout: Duration,
                          lease: Option<crate::workspace::Guard>) -> Reply {
+        let started = Instant::now();
         let lease = lease.map(Arc::new);
+        let ticket = self.recovery_jobs.track(method, &params).map_err(|e| HostError::new("busy", e))?.map(Arc::new);
+        if method == "cancel" { self.recovery_jobs.cancel(&mut params); }
         let mut rx = self.state_tx.subscribe();
-        let ready = tokio::time::timeout(Duration::from_secs(60), async {
+        let ready = tokio::time::timeout(timeout.min(Duration::from_secs(60)), async {
             loop {
                 let phase = rx.borrow().get("phase").and_then(Value::as_str).unwrap_or("").to_string();
                 match phase.as_str() {
                     "ready" => return Ok(()),
+                    "choosing" => return Err(HostError::new("not_running", "Choose GPU or CPU before opening the renderer")),
                     "failed" => return Err(HostError::new("not_running", "the engine host is not running")),
                     _ => {}
                 }
@@ -452,8 +510,39 @@ impl HostManager {
         ready?;
         let job = matches!(method, "export_frame" | "export_cineon") && crate::diagnostics::configuration(&self.app).export_job_log;
         let snapshot = if job { Some(params.clone()) } else { None };
-        let started = Instant::now();
-        let reply = self.request_inner(method, params, payload, timeout, lease.clone()).await;
+        let cpu_snapshot = crate::render_recovery::private_cpu_snapshot(method, &params);
+        if self.cpu_fallback.load(Ordering::SeqCst) {
+            if let Some(cpu) = &cpu_snapshot {
+                if !self.recovery_jobs.begin_cpu(&params) { return Err(HostError::new("cancelled", "operation cancelled")); }
+                params = cpu.clone();
+            }
+            if method == "cancel" { self.recovery_jobs.cancel(&mut params); }
+        }
+        let generation = self.generation.load(Ordering::SeqCst);
+        let mut reply = self.request_inner(method, params, payload, timeout.saturating_sub(started.elapsed()), lease.clone(), ticket.clone()).await;
+        let memory_error = reply.as_ref().ok().and_then(|(header, _)| crate::render_recovery::device_memory_failure(method, header));
+        if let Some(reason) = memory_error {
+            // A caller's deadline can expire during startup. The transition
+            // must still finish, otherwise dropping this future after killing
+            // the GPU would leave the editor without a worker.
+            let me=Arc::clone(self);
+            let recovery_reason=reason.clone();
+            let recovery=tauri::async_runtime::spawn(async move { me.recover_device_memory(generation, &recovery_reason).await });
+            let recovered=tokio::time::timeout(timeout.saturating_sub(started.elapsed()), recovery).await
+                .map_err(|_| HostError::new("timeout", "CPU recovery exceeded this request's time budget"))?
+                .map_err(|e| HostError::new("not_running", format!("CPU recovery failed: {e}")))?;
+            if recovered {
+                if let Some(cpu) = cpu_snapshot {
+                    if !self.recovery_jobs.begin_cpu(&cpu) { return Err(HostError::new("cancelled", "operation cancelled")); }
+                    let remaining = timeout.saturating_sub(started.elapsed());
+                    if remaining.is_zero() { return Err(HostError::new("timeout", "CPU recovery exceeded this request's time budget")); }
+                    reply = self.request_inner(method, cpu, Vec::new(), remaining, lease.clone(), ticket.clone()).await;
+                    if let Ok((header, _)) = &mut reply {
+                        if header["ok"] == true { header["result"]["render_fallback"] = json!({"from":"gpu","to":"cpu","reason":reason}); }
+                    }
+                }
+            }
+        }
         if let (Some(snapshot), Ok((header, _))) = (snapshot, &reply) {
             if header["ok"] == json!(true) {
                 let result = header["result"].clone();
@@ -467,8 +556,30 @@ impl HostManager {
         reply
     }
 
+    /// Stop and reap the GPU worker before allocating the native FP64 CPU
+    /// pipeline. Ordinary editor requests are reopened by the host-state
+    /// subscriber; only complete frozen file/proof requests are replayed.
+    async fn recover_device_memory(self: &Arc<Self>, generation: u64, reason: &str) -> bool {
+        if !cfg!(windows) || self.shutting_down.load(Ordering::SeqCst) { return false; }
+        let _transition = self.transition.lock().await;
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return self.cpu_fallback.load(Ordering::SeqCst) && self.state()["phase"] == "ready";
+        }
+        if self.cpu_fallback.load(Ordering::SeqCst)
+            || self.app.path().app_data_dir().map(|p| crate::render_device::read(&p) == crate::render_device::Acceleration::Off).unwrap_or(false)
+            || !self.launch.lock().unwrap().as_ref().is_some_and(|l| !l.mock && crate::render_device::cpu_renderer(&l.program).is_some()) { return false; }
+        log::warn!(target:"host", "GPU device memory exhausted; recovering on CPU: {reason}");
+        self.cpu_fallback.store(true, Ordering::SeqCst);
+        *self.fallback_reason.lock().unwrap() = reason.to_owned();
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.set_state(json!({"phase":"restarting","reason":"GPU memory exhausted; starting CPU renderer","attempt":0}));
+        self.stop_child().await;
+        self.start_inner().await;
+        self.state()["phase"] == "ready"
+    }
+
     async fn request_inner(&self, method: &str, params: Value, payload: Vec<u8>, timeout: Duration,
-                           lease: Option<Arc<crate::workspace::Guard>>) -> Reply {
+                           lease: Option<Arc<crate::workspace::Guard>>, ticket: Option<Arc<crate::render_recovery::Ticket>>) -> Reply {
         let started = tokio::time::Instant::now();
         let deadline = started + timeout;
         let write_deadline = started + timeout.min(WRITE_TIMEOUT);
@@ -485,10 +596,13 @@ impl HostManager {
             let Some(conn) = guard.as_mut() else {
                 return Err(HostError::new("not_running", "the engine host is not running"));
             };
+            if crate::render_device::is_export(method) && self.recovery_jobs.cancelled(&params) {
+                return Err(HostError::new("cancelled", "operation cancelled"));
+            }
             generation = conn.generation;
             // Capture the connection generation under the same lock as its
             // write. A restart cannot attach an old request to a new child.
-            self.pending.lock().unwrap().0.insert((conn.generation, id), Pending { waiter: tx, _lease: lease });
+            self.pending.lock().unwrap().0.insert((conn.generation, id), Pending { waiter: tx, _lease: lease, _ticket: ticket });
             write_frame(&mut conn.stdin, &frame, write_deadline).await.err()
         };
         if let Some(e) = write_error {
@@ -612,7 +726,7 @@ mod tests {
         let (root, workspace) = workspace();
         let (tx, rx) = oneshot::channel();
         let mut requests = Requests::default();
-        requests.0.insert((4, 7), Pending { waiter: tx, _lease: Some(Arc::new(workspace.enter().unwrap())) });
+        requests.0.insert((4, 7), Pending { waiter: tx, _lease: Some(Arc::new(workspace.enter().unwrap())), _ticket: None });
         assert!(tokio::time::timeout(Duration::from_millis(5), rx).await.is_err());
         // The GUI has already received its timeout. Its actual native job is
         // still running and a second process must remain excluded.
@@ -625,12 +739,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn timed_out_cpu_retry_retains_its_cancellation_route_until_native_completion() {
+        let jobs=crate::render_recovery::RecoveryJobs::default();
+        let params=json!({"session":"expired-gpu-session","progress_id":"owned-recovery"});
+        let ticket=Arc::new(jobs.track("export_frame",&params).unwrap().unwrap());
+        assert!(jobs.begin_cpu(&params));
+        let (tx,rx)=oneshot::channel();let mut requests=Requests::default();
+        requests.0.insert((8,1),Pending{waiter:tx,_lease:None,_ticket:Some(ticket.clone())});
+        drop(ticket);
+        assert!(tokio::time::timeout(Duration::from_millis(5),rx).await.is_err());
+        let mut cancel=params.clone();jobs.cancel(&mut cancel);assert_eq!(cancel["session"],"");
+        assert!(jobs.track("export_frame",&params).is_err());
+        requests.complete(8,1,Ok((json!({"ok":false}),vec![])));
+        assert!(jobs.track("export_frame",&params).is_ok());
+    }
+
+    #[tokio::test]
     async fn partial_write_times_out_without_releasing_the_operation() {
         let (root, workspace) = workspace();
         let (tx, rx) = oneshot::channel();
         drop(rx);
         let mut requests = Requests::default();
-        requests.0.insert((5, 3), Pending { waiter: tx, _lease: Some(Arc::new(workspace.enter().unwrap())) });
+        requests.0.insert((5, 3), Pending { waiter: tx, _lease: Some(Arc::new(workspace.enter().unwrap())), _ticket: None });
         // The peer remains alive but never drains its eight-byte pipe. This
         // reproduces a stalled child, including the dangerous partial frame.
         let (mut writer, mut peer) = tokio::io::duplex(8);
@@ -653,8 +783,8 @@ mod tests {
         let mut requests = Requests::default();
         let (old_tx, old_rx) = oneshot::channel();
         let (new_tx, mut new_rx) = oneshot::channel();
-        requests.0.insert((11, 1), Pending { waiter: old_tx, _lease: Some(Arc::new(workspace.enter().unwrap())) });
-        requests.0.insert((12, 1), Pending { waiter: new_tx, _lease: Some(Arc::new(workspace.enter().unwrap())) });
+        requests.0.insert((11, 1), Pending { waiter: old_tx, _lease: Some(Arc::new(workspace.enter().unwrap())), _ticket: None });
+        requests.0.insert((12, 1), Pending { waiter: new_tx, _lease: Some(Arc::new(workspace.enter().unwrap())), _ticket: None });
         drop(old_rx); // receiver cancellation must not release its job
         assert!(agent_files::acquire(&root).is_err());
         requests.exited(11, "old host was reaped");
@@ -680,7 +810,7 @@ mod tests {
         let (tx, rx) = oneshot::channel();
         drop(rx);
         let mut requests = Requests::default();
-        requests.0.insert((9, 2), Pending { waiter: tx, _lease: Some(Arc::new(workspace.enter().unwrap())) });
+        requests.0.insert((9, 2), Pending { waiter: tx, _lease: Some(Arc::new(workspace.enter().unwrap())), _ticket: None });
         let mut command = Command::new(std::env::current_exe().unwrap());
         command.args(["--exact", "host::tests::sleeping_child_fixture", "--ignored"])
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);

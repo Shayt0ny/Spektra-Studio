@@ -1,0 +1,37 @@
+Spektra Studio optional CPU renderer
+
+Mesa Lavapipe 26.2.6, built by pal1000/mesa-dist-win (MinGW x64).
+https://github.com/pal1000/mesa-dist-win/releases/tag/26.2.6
+Mesa source: https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-26.2.6
+Mesa licence information: https://docs.mesa3d.org/license.html
+
+Lavapipe compiles the same Vulkan compute programs for execution on the CPU.
+No system graphics driver or registry setting is installed by Spektra Studio.
+The distributed CPU runtime contains vulkan_lvp.dll and the separately
+licensed zlib1.dll and libzstd.dll. Their full licences and the LLVM Project
+licence with LLVM Exceptions accompany this notice. Mesa's source files
+retain their individual copyright/SPDX notices; most core code uses MIT.
+Mesa-source-notices.txt carries original source copyright headers and the
+project's full licence texts from the fixed Mesa 26.2.6 source archive.
+It deliberately includes broader source subtrees than this CPU DLL.
+
+MIT licence
+Copyright (C) the Mesa authors and contributors. All Rights Reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to
+do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

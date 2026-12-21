@@ -44,6 +44,7 @@
 #include <limits>
 #include <string>
 #include <vector>
+#include <functional>
 
 namespace spk::gpu {
 
@@ -227,9 +228,29 @@ public:
     // point, and the deletion of a 364 MB round trip in each direction.
     static Gpu* create_metal(void* device, const std::string& metallib_path, std::string& error);
     // Headless Windows path. The shader directory contains per-kernel SPIR-V.
-    static Gpu* create_vulkan(const std::string& shader_dir, std::string& error);
+    // hardware_only bypasses the explicit CPU physical executor for the
+    // separate postprocess device. Never change process environment to do so.
+    static Gpu* create_vulkan(const std::string& shader_dir, std::string& error, bool hardware_only = false);
+    static Gpu* create_cpu64(std::string& error);
 
     virtual std::string device_name() const = 0;
+    virtual bool is_cpu() const { return false; }
+    virtual const char* working_precision() const { return "float32"; }
+    // Bounded CPU output tiles reuse the executor's workers. Hardware
+    // backends keep host callbacks serial; no device/precision fallback.
+    virtual void parallel_for_cpu(size_t count,const std::function<void(size_t,size_t)>& work){work(0,count);}
+    virtual void set_cancelled(std::function<bool()> cancelled) {(void)cancelled;}
+    // Diagnostic/host calibration read. The CPU engine must not round a
+    // double intermediate through the float32 public image ABI.
+    virtual bool read_f64(Buffer* src, size_t count, double* dst, std::string& error) {
+        return read_f64_range(src,0,count,dst,error);
+    }
+    virtual bool read_f64_range(Buffer* src,size_t offset,size_t count,double* dst,std::string& error){
+        std::vector<float> values(count);
+        if (!read(src, offset*sizeof(float), values.data(), count*sizeof(float), error)) return false;
+        for(size_t i=0;i<count;++i) dst[i]=values[i];
+        return true;
+    }
 
     // The fast-math probe. Returns false, with a message, when the kernels in
     // the loaded library were compiled with fast math -- which drifts `exp`
@@ -250,9 +271,8 @@ public:
     // Used only by `BufferRef`.
     virtual void retain(Buffer* buffer) = 0;
     virtual void release(Buffer* buffer) = 0;
-    // float64 host data narrowed to float32 on the way in -- every constant
-    // the setup maths produces arrives this way, and doing the narrowing here
-    // means no caller keeps a float32 shadow copy.
+    // Host double constants: GPU backends narrow to float32; native CPU
+    // retains the originals. Names/byte offsets keep the shared image ABI.
     virtual BufferRef upload_f32(const double* data, size_t count, std::string& error) = 0;
     virtual BufferRef upload_u32(const uint32_t* data, size_t count, std::string& error) = 0;
 
@@ -313,6 +333,20 @@ public:
 
     virtual void* contents(Buffer* b) = 0;
     virtual size_t size_bytes(Buffer* b) const = 0;
+    // Exact residency storage, separate from float32 image/readback ABI units.
+    // CPU floating planes are serialized as doubles; packed pixel words stay
+    // uint32. Chunked I/O never needs a second whole-frame allocation.
+    virtual bool storage_is_f64(Buffer*) const { return false; }
+    virtual size_t storage_bytes(Buffer* b) const { return size_bytes(b); }
+    virtual bool read_storage(Buffer* b,size_t offset,void* dst,size_t bytes,std::string& error){return read(b,offset,dst,bytes,error);}
+    virtual BufferRef alloc_storage(size_t logical_bytes,bool f64,std::string& error){
+        if(f64){error="this renderer cannot restore binary64 storage";return {};}
+        return alloc_persistent(logical_bytes,error);
+    }
+    virtual bool write_storage(Buffer* dst,size_t offset,const void* data,size_t bytes,std::string& error){
+        auto part=upload_persistent(data,bytes,error);
+        return part&&copy(dst,offset,part.get(),0,bytes,error);
+    }
 
     // Explicit transfers keep device-local backends from needing a host
     // mapping for every plane. Offsets and lengths are byte counts, aligned
@@ -484,6 +518,9 @@ public:
     // kind of event at a lower level, and a counter answers the question a
     // report asks of them.
     virtual bool take_critical_pressure() = 0;
+    struct FrameStats { uint32_t command_buffers=0; double gpu_ms=0,wait_ms_max=0,queue_ms_max=0; };
+    virtual FrameStats frame_stats() const { return {}; }
+
 };
 
 // --- BufferRef, once Gpu is complete ---------------------------------------

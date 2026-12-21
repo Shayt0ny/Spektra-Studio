@@ -1,0 +1,1 @@
+.export-task-status{position:fixed;bottom:18px;right:22px;z-index:110;display:grid;gap:8px;min-width:230px;max-width:calc(100vw - 44px);padding:14px 16px;border:1px solid #51555d;border-radius:10px;background:#26282c;color:#eee;box-shadow:0 8px 32px #0007;font-size:12px}.export-task-status .row{gap:8px}.export-task-status progress{width:100%;accent-color:#94b9ff}

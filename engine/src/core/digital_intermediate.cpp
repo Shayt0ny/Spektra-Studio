@@ -87,6 +87,7 @@ struct FilmHost {
     Vec curves0;    // (K, 3) the curves before DIR couplers, when they are on
     double dir[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     bool dir_on = false;
+    Vec xs_by_channel[3], normal_by_channel[3], dir_by_channel[3];
 
     FilmHost(const Params& params, const Vec& lut, size_t s, const Mat3& m)
         : p(params), tc_lut(lut), side(s), tc_b(m) {
@@ -102,13 +103,21 @@ struct FilmHost {
             density_curves_before_dir_couplers(film.normalized_curves, film.data.log_exposure, dir,
                                                film.info.is_positive(), curves0);
         }
+        for (int c = 0; c < 3; ++c) {
+            xs_by_channel[c].resize(k);
+            normal_by_channel[c].resize(k);
+            if (dir_on) dir_by_channel[c].resize(k);
+            for (size_t i = 0; i < k; ++i) {
+                xs_by_channel[c][i] = x[3 * i + size_t(c)];
+                normal_by_channel[c][i] = film.normalized_curves[3 * i + size_t(c)];
+                if (dir_on) dir_by_channel[c][i] = curves0[3 * i + size_t(c)];
+            }
+        }
     }
 
     double curve(const Vec& ys, int c, double v) const {
-        const size_t k = p.film.data.n_exposure;
-        std::vector<double> xs(k), yv(k);
-        for (size_t i = 0; i < k; ++i) { xs[i] = x[3 * i + size_t(c)]; yv[i] = ys[3 * i + size_t(c)]; }
-        return interp(v, xs.data(), yv.data(), k);
+        const Vec& values = (&ys == &curves0) ? dir_by_channel[c] : normal_by_channel[c];
+        return interp(v, xs_by_channel[c].data(), values.data(), p.film.data.n_exposure);
     }
 
     // input-space linear RGB -> the film's raw exposure (`node_upsample`)
@@ -168,9 +177,22 @@ void di_linear(const DiConstants& k, const double log_t[3], double lin[3]) {
 
 }  // namespace
 
+bool di_inside_pointer(double x, double y) { return inside_pointer(x, y); }
+
+// `FilmHost` for a caller outside this file (`negative_hue.cpp`): the same flat-field chain, many patches.
+void film_host_develop(const Params& params, const Vec& tc_lut, size_t side, const Mat3& tc_b,
+                       const double* rgb, size_t n, double* cmy) {
+    const FilmHost host(params, tc_lut, side, tc_b);
+    for (size_t i = 0; i < n; ++i) {
+        double raw[3];
+        host.raw(rgb + 3 * i, raw);
+        host.develop(raw, cmy + 3 * i);
+    }
+}
+
 bool di_constants(const Colour& colour, const Blob& blob, const Params& params,
                   const Vec& tc_lut, size_t side, const Mat3& tc_b, const Vec& film_sensitivity,
-                  DiConstants& out, std::string& error) {
+                  DiConstants& out, std::string& error, bool log_positive_only) {
     const Profile& film = params.film;
     const Profile& paper = params.di_paper;
     out = DiConstants{};
@@ -267,6 +289,8 @@ bool di_constants(const Colour& colour, const Blob& blob, const Params& params,
     // code 95 -- as the black offset of every Cineon decoder assumes.
     out.positive_floor = std::pow(10.0, out.curve.y[3 * (n - 1) + 1]);
 
+    if (log_positive_only) return true;
+
     // --- the colour step: film RGB -> working RGB --------------------------
     // Least squares over the upsampler's own spectra inside Pointer's gamut,
     // through the same film eye the tc_lut uses, with the neutral pinned
@@ -291,6 +315,16 @@ bool di_constants(const Colour& colour, const Blob& blob, const Params& params,
     Mat3 xyz_to_work;
     if (!colour.matrix_XYZ_to_RGB(params.io.output_color_space, ref_xy, "CAT02", xyz_to_work, error))
         return false;
+    Mat3 xyz_to_input, xyz_to_fit;
+    if (params.io.divere_inversion && !colour.matrix_XYZ_to_RGB(params.io.input_color_space, ref_xy,
+                                                              "CAT16", xyz_to_input, error)) return false;
+    if (params.io.divere_inversion && !colour.matrix_XYZ_to_RGB("sRGB", ref_xy,
+                                                              "CAT16", xyz_to_fit, error)) return false;
+    Vec scan_x[3], scan_y[3];
+    if (params.io.divere_inversion) for (int c=0;c<3;++c) {
+        scan_x[c].resize(n); scan_y[c].resize(n);
+        for (size_t i=0;i<n;++i) { scan_x[c][i]=out.curve.x[3*i+c]; scan_y[c][i]=out.curve.y[3*i+c]; }
+    }
     // Normal equations per output row: G = E^T E, b_j = E^T r_j.
     double G[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}}, B[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
     double rr = 0.0;
@@ -300,6 +334,7 @@ bool di_constants(const Colour& colour, const Blob& blob, const Params& params,
     fitE.reserve(cells * 3);
     fitR.reserve(cells * 3);
     for (size_t cell = 0; cell < cells; ++cell) {
+        if (params.io.divere_inversion && ((cell/dims[1])%4 || (cell%dims[1])%4)) continue;
         const double* sp = &spectra[cell * kNumWavelengths];
         double e[3] = {0, 0, 0}, X[3] = {0, 0, 0};
         for (size_t l = 0; l < kNumWavelengths; ++l)
@@ -317,6 +352,21 @@ bool di_constants(const Colour& colour, const Blob& blob, const Params& params,
             xn[c] = X[c] / X[1];
         }
         xyz_to_work.apply(xn, r);
+        if (params.io.divere_inversion) {
+            // Fit the developed/inverted scan at the reference light, not
+            // just the film eye before its nonlinear density response.
+            double xyz_grey[3], input_rgb[3], fit_rgb[3], raw[3], cmy[3], lt[3];
+            for(int c=0;c<3;++c) xyz_grey[c] = xn[c] * slm::kMidgray;
+            // Fixed fit gamut, independent of the photo's RGB encoding.
+            xyz_to_fit.apply(xyz_grey, fit_rgb);
+            if (fit_rgb[0]<0 || fit_rgb[1]<0 || fit_rgb[2]<0) continue;
+            xyz_to_input.apply(xyz_grey, input_rgb);
+            host.raw(input_rgb, raw); host.develop(raw, cmy); read_log_t(out, cmy, lt);
+            for(int c=0;c<3;++c) {
+                const double lp = interp(lt[c],scan_x[c].data(),scan_y[c].data(),n);
+                en[c] = std::pow(10.0,(lp-std::log10(slm::kMidgray))*kDiCineonNegativeGamma*params.io.divere_density_gamma);
+            }
+        }
         for (int a = 0; a < 3; ++a)
             for (int b = 0; b < 3; ++b) { G[a][b] += en[a] * en[b]; B[a][b] += en[a] * r[b]; }
         for (int c = 0; c < 3; ++c) { fitE.push_back(en[c]); fitR.push_back(r[c]); rr += r[c] * r[c]; }

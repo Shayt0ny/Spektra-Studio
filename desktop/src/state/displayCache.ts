@@ -13,23 +13,44 @@ export interface DisplayCacheDescriptor {
 }
 export interface DisplayCacheStatus {
   cap_bytes: number; bytes: number; entries: number; max_entry_bytes: number; path: string;
+  default_path?: string; available?: boolean;
 }
 export interface DisplayCacheOptions {
   /** Background whole-folder previews must not evict recently viewed frames. */
   retain?: boolean;
+  disk?: boolean;
+  family?: string;
+  /** Selected-photo warmup may read while background cache work is paused. */
+  foreground?: boolean;
 }
 
 const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
 const DEFAULT_MEMORY_BYTES = 128 * 1024 * 1024;
+const MAX_DISK_READS = 2;
 let memoryCap = DEFAULT_MEMORY_BYTES;
 let memoryBytes = 0;
 let memoryGeneration = 0;
+let readGeneration = 0;
+let activeReads = 0;
+let foregroundBusy = false;
 const recent = new Map<string, { image: RgbaImage; bytes: number }>();
 const reading = new Map<string, Promise<RgbaImage | null>>();
-type Writeback = { key: string; image: RgbaImage; done: (stored: boolean) => void };
+type Writeback = { key: string; image: RgbaImage; family?: string; done: (stored: boolean) => void };
 let pendingWrite: Writeback | null = null;
 let writer: Promise<void> | null = null;
 let clearing: Promise<void> | null = null;
+let writeTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Cache work is expendable. Invalidate old warmups without cancelling native
+ * work or removing immediately useful RAM pictures. No disk-read waiting queue. */
+export function setDisplayCacheForegroundBusy(busy: boolean): void {
+  foregroundBusy = busy;
+  if (busy) {
+    readGeneration++; reading.clear();
+    if (writeTimer !== null) clearTimeout(writeTimer);
+    writeTimer = null;
+  } else pumpWrites();
+}
 
 const validKey = (key: string | null): key is string => !!key && /^[0-9a-f]{64}$/i.test(key);
 function validImage(image: RgbaImage): boolean {
@@ -73,8 +94,18 @@ export function forgetDisplayMemoryCache(key: string | null): void {
   if (!entry) return;
   recent.delete(key); memoryBytes -= entry.bytes;
 }
+// Small material swatches never touch disk. Charge them to the existing
+// memory budget, and keep a scroll through 100 stocks from filling it.
+export function stockCacheGeneration() { return memoryGeneration; }
+export function rememberStockImage(key: string, image: RgbaImage, generation: number) {
+  if (generation !== memoryGeneration || clearing || !key.startsWith('stock:') || !validImage(image)) return;
+  remember(key, image);
+  const tiles = [...recent.keys()].filter(k => k.startsWith('stock:'));
+  for (let i = 0; i < tiles.length - 32; ++i) forgetDisplayMemoryCache(tiles[i]!);
+}
+
 export function clearDisplayMemoryCache(): void {
-  memoryGeneration++;
+  memoryGeneration++; readGeneration++;
   recent.clear(); reading.clear(); memoryBytes = 0;
 }
 /** Kept injectable so memory-pressure paths and small-budget tests use the
@@ -99,16 +130,21 @@ export async function readDisplayCache(key: string | null, options: DisplayCache
   if (cached) return cached;
   if (!inTauri()) return null;
   const generation = memoryGeneration;
+  const readEpoch = readGeneration;
+  const current = () => generation === memoryGeneration && readEpoch === readGeneration && !clearing;
   const pending = reading.get(key);
   if (pending) {
     const image = await pending;
-    if (image && options.retain !== false && generation === memoryGeneration) remember(key, image);
+    if (!current()) return null;
+    if (image && options.retain !== false) remember(key, image);
     return image;
   }
+  if ((foregroundBusy && !options.foreground) || activeReads >= MAX_DISK_READS) return null;
+  activeReads++;
   const task = (async () => {
     try {
       const bytes = await invoke<ArrayBuffer>('frame_cache_read', { key });
-      if (generation !== memoryGeneration || clearing) return null;
+      if (!current()) return null;
       // A fresh render may have arrived while disk I/O was pending.
       const newer = peekDisplayCache(key);
       if (newer) return newer;
@@ -123,28 +159,32 @@ export async function readDisplayCache(key: string | null, options: DisplayCache
   })();
   reading.set(key, task);
   try { return await task; }
-  finally { if (reading.get(key) === task) reading.delete(key); }
+  finally { activeReads--; if (reading.get(key) === task) reading.delete(key); }
 }
 function pumpWrites() {
-  if (writer || clearing || !pendingWrite) return;
-  writer = (async () => {
-    while (pendingWrite && !clearing) {
+  if (writer || clearing || foregroundBusy || !pendingWrite || writeTimer !== null) return;
+  // encodeFrame copies the whole image. Do not do that on the native reply's
+  // publication stack, nor while the next foreground decode/render is pending.
+  writeTimer = setTimeout(() => {
+    writeTimer = null;
+    if (writer || clearing || foregroundBusy || !pendingWrite) return;
+    writer = (async () => {
       const job = pendingWrite; pendingWrite = null;
       let stored = false;
       try {
         const { data, ...metadata } = job.image;
-        stored = await invoke<boolean>('frame_cache_write', encodeFrame({ key: job.key, metadata: { image: metadata } }, data)) === true;
+        stored = await invoke<boolean>('frame_cache_write', encodeFrame({ key: job.key, metadata: { image: metadata, ...(job.family?{family:job.family}:{}) } }, data)) === true;
       } catch { /* A full/unwritable cache must not make a successful render fail. */ }
       finally { job.done(stored); }
-    }
-  })().finally(() => { writer = null; pumpWrites(); });
+    })().finally(() => { writer = null; pumpWrites(); });
+  }, 0);
 }
 /** True means this write finished with a RAM entry or a confirmed disk copy. */
 export function writeDisplayCache(key: string | null, image: RgbaImage, options: DisplayCacheOptions = {}): Promise<boolean> {
   const picture = { ...image, format: image.format ?? 'rgba8' };
   if (!validKey(key) || !validImage(picture) || clearing) return Promise.resolve(false);
   if (options.retain !== false) remember(key, picture);
-  if (!inTauri()) return Promise.resolve(peekDisplayCache(key) !== null);
+  if (!inTauri() || options.disk === false) return Promise.resolve(peekDisplayCache(key) !== null);
   // One active and one latest pending write, with no encoded copy until the
   // write begins. Reject views retaining a huge unrelated backing allocation.
   if (picture.data.buffer.byteLength > MAX_IMAGE_BYTES + 1024 * 1024) return Promise.resolve(peekDisplayCache(key) !== null);
@@ -155,7 +195,7 @@ export function writeDisplayCache(key: string | null, image: RgbaImage, options:
     const done = (stored: boolean) => resolve(generation === memoryGeneration && !clearing
       && (stored || peekDisplayCache(key) !== null));
     pendingWrite?.done(false);
-    pendingWrite = { key, image: picture, done };
+    pendingWrite = { key, image: picture, family:options.family, done };
     pumpWrites();
   });
 }
@@ -164,18 +204,24 @@ export async function displayCacheStatus(): Promise<DisplayCacheStatus | null> {
   return invoke('frame_cache_status');
 }
 export async function configureDisplayCache(capBytes: number): Promise<void> {
-  if (inTauri()) await invoke('frame_cache_configure', { capBytes });
+  await changeNativeCache('frame_cache_configure', { capBytes });
 }
-export async function clearDisplayCache(): Promise<void> {
+export async function relocateDisplayCache(parent: string|null): Promise<void> {
+  await changeNativeCache('frame_cache_relocate', { parent });
+}
+async function changeNativeCache(command: string, args?: Record<string,unknown>): Promise<void> {
   clearDisplayMemoryCache();
+  if (writeTimer !== null) clearTimeout(writeTimer);
+  writeTimer = null;
   pendingWrite?.done(false); pendingWrite = null;
   const previous = clearing, active = writer;
   const task = (async () => {
-    await previous;
+    await previous?.catch(() => {});
     await active;
-    if (inTauri()) await invoke('frame_cache_clear');
+    if (inTauri()) await invoke(command, args);
   })();
   clearing = task;
   try { await task; }
   finally { if (clearing === task) clearing = null; }
 }
+export async function clearDisplayCache(): Promise<void> { await changeNativeCache('frame_cache_clear'); }

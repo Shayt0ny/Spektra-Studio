@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodeSidecar, encodeSidecar, newSidecar } from '@shared/sidecar';
+import { decodeEditHistory, historyEntry } from '@shared/editHistory';
 import type { HelloResult } from '@shared/protocol';
 import type * as SessionModule from './session';
 const fake = vi.hoisted(() => ({ changes: vi.fn(), load: vi.fn(), save: vi.fn(), open: vi.fn(), close: vi.fn(), confirm: vi.fn(), invalidate: vi.fn() }));
@@ -7,7 +8,7 @@ vi.mock('../platform', () => ({ platform: () => ({ agentChanges: fake.changes, s
   confirm: fake.confirm, log: vi.fn(), setTitle: vi.fn() }), baseName: (p: string) => p.split('/').pop(), dirName: () => '/owned' }));
 vi.mock('./thumbs', () => ({ thumbs: { invalidate: fake.invalidate, setPrint: vi.fn() } }));
 vi.mock('./displayCache', () => ({ displayCacheKey: async () => null, readDisplayCache: async () => null, writeDisplayCache: async () => true,
-  forgetDisplayMemoryCache: vi.fn(), peekDisplayCache: vi.fn(() => null) }));
+  forgetDisplayMemoryCache: vi.fn(), peekDisplayCache: vi.fn(() => null), setDisplayCacheForegroundBusy: vi.fn() }));
 vi.mock('../host/client', () => ({ HostCallError: class extends Error {}, host: () => ({ open: fake.open, close: fake.close,
   setParams: async () => ({}), renderView: async (_sid: string, tier: string) => ({ width: 2, height: 1, data: new Uint8Array(8), tier, ms: 1 }),
   thumbnail: async () => { throw new Error('No embedded preview'); } }) }));
@@ -30,6 +31,44 @@ beforeEach(async () => {
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
 describe('external edit journal', () => {
+  it('canonicalizes its own saved recipe on journal overflow without reopening or losing undo', async () => {
+    await session.pollAgentChanges();
+    const sidecar = saved(); sidecar.params.dateBack.camera = null;
+    sidecar.raw = { params: { future: { mask: [1, 2] }, dateBack: { futureStyle: { glow: .2 } } } };
+    session.sessionStore.setState({ sidecar });
+    session.beginGesture(); session.setAdjustments((a) => ({ ...a, exposure: 2 }));
+    await session.flushSave();
+    const disk = JSON.parse(JSON.stringify(fake.save.mock.calls.at(-1)![1]));
+    expect(disk.params.dateBack.camera).toBeNull();
+    expect(disk.params.dateBack.futureStyle).toEqual({ glow: .2 });
+    expect(disk.params.future).toEqual({ mask: [1, 2] });
+    delete disk.schemaVersion; // Missing default is restored by the read codec.
+    disk.source = { externallyRefreshedMetadata: true };
+    disk._spkRevision = { key: 'same-recipe', base: 'new-token' };
+    fake.load.mockResolvedValue(disk);
+    fake.changes.mockResolvedValue({ revision: '2', paths: [other], all: true });
+    const undo = state().undo;
+    await session.pollAgentChanges();
+    expect(fake.open).not.toHaveBeenCalled(); expect(fake.close).not.toHaveBeenCalled();
+    expect(state().externalEditConflict).toBe(false); expect(state().undo).toBe(undo);
+    expect(state().sidecar.adjustments.exposure).toBe(2);
+  });
+  it('persists undo and redo in the same recipe write and restores them on reopening', async () => {
+    session.beginGesture(); session.setAdjustments((a) => ({ ...a, exposure: 1.5 }));
+    await session.flushSave();
+    const disk = fake.save.mock.calls.at(-1)?.[1];
+    expect(disk.spektraHistory.undo).toHaveLength(1);
+    expect(historyEntry(decodeSidecar(disk), null)).toEqual(historyEntry(state().sidecar, null));
+    expect(decodeEditHistory(disk.spektraHistory, historyEntry(decodeSidecar(disk), null)).undo).toHaveLength(1);
+    fake.load.mockResolvedValue(disk);
+    await session.select(other);
+    expect(state().undo).toHaveLength(1);
+    session.undo(); expect(state().sidecar.adjustments.exposure).toBe(0);
+    await session.flushSave();
+    const afterUndo = fake.save.mock.calls.at(-1)?.[1];
+    expect(afterUndo.spektraHistory.redo).toHaveLength(1);
+    expect(encodeSidecar(decodeSidecar(afterUndo))).not.toHaveProperty('spektraHistory');
+  });
   it('takes the first journal as a cursor, then refreshes a clean selected frame and invalidates other thumbnails', async () => {
     await session.pollAgentChanges(); expect(fake.load).not.toHaveBeenCalled(); expect(fake.open).not.toHaveBeenCalled();
     const next = saved(); next.adjustments.exposure = 1.75;

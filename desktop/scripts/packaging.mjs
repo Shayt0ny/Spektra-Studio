@@ -22,14 +22,23 @@ export function stageHost(workspace, target) {
   cpSync(join(target.hostDir, 'engine'), join(workspace.staging, 'engine'), { recursive: true });
   if (existsSync(join(target.hostDir, 'licenses'))) cpSync(join(target.hostDir, 'licenses'), join(workspace.staging, 'licenses'), { recursive: true });
   else mkdirSync(join(workspace.staging, 'licenses'), { recursive: true });
+  if(target.exe.endsWith('.exe')){
+    // CPU binary64 is compiled into this host. The old Mesa software Vulkan
+    // runtime belongs only to preserved comparison builds and must not ship
+    // accidentally just because it remains beside a developer's executable.
+    const decoder=join(target.hostDir,'spektralab-raw-candidate.dll');
+    if(existsSync(decoder))cpSync(decoder,join(workspace.staging,'spektralab-raw-candidate.dll'));
+  }
 }
 
 export function writeBundleConfig(workspace) {
   // Tauri supports absolute externalBin/resource paths. Forward slashes also
   // keep its resource glob parser from interpreting Windows separators.
   const portable = (p) => p.replaceAll('\\', '/');
-  const resources = Object.fromEntries(['engine', 'licenses', 'agents'].map((name) =>
+  const resources = Object.fromEntries(['engine', 'licenses', 'agents',...(existsSync(join(workspace.staging,'cpu'))?['cpu']:[])].map((name) =>
     [portable(join(workspace.staging, name)), name === 'agents' ? 'agents' : `host/${name}`]));
+  const decoder=join(workspace.staging,'spektralab-raw-candidate.dll');
+  if(existsSync(decoder))resources[portable(decoder)]='spektralab-raw-candidate.dll';
   writeFileSync(workspace.config, JSON.stringify({ bundle: {
     externalBin: [portable(join(workspace.bin, 'spektralab-host'))], resources,
   } }, null, 2));

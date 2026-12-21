@@ -63,6 +63,10 @@ KNOWN = {
 # exception exact: the test still fails on a rename, reordered row, changed
 # path/type/layer/default/live/range, or if the Python oracle later gains it.
 NATIVE_ONLY = {
+    "exposure_baseline_ev": {
+        "path": "camera.exposure_baseline_ev", "type": "float", "layer": "shoot",
+        "default": 0.0, "live": False, "range": [-64.0, 64.0],
+    },
     "extended_dynamic_range": {
         "path": "print_render.edr_enabled", "type": "bool", "layer": "print",
         "default": False, "live": False, "range": None,
@@ -156,6 +160,10 @@ NATIVE_ONLY = {
         "path": "film_render.grain.amount", "type": "float", "layer": "shoot",
         "default": 1.0, "live": False, "range": [0.0, 2.0],
     },
+    "grain_model": {
+        "path": "film_render.grain.model", "type": "str", "layer": "shoot",
+        "default": "standard", "live": False,
+    },
     # RFC-034: 30 rather than 4. The paper's own glare is 0.03 percent of the
     # illuminant; nothing at or below 4x it is visible, and the reference's own
     # glare sweep stops at 0.4 percent (13x). See `params.cpp`'s row.
@@ -172,6 +180,18 @@ NATIVE_ONLY = {
     "digital_intermediate_blue_compensation": {
         "path": "io.digital_intermediate_blue_compensation", "type": "bool", "layer": "print",
         "default": False, "live": False, "range": None,
+    },
+    "divere_inversion": {
+        "path": "io.divere_inversion", "type": "bool", "layer": "shoot",
+        "default": False, "live": False, "range": None,
+    },
+    "film_input_illuminant": {
+        "path": "io.film_input_illuminant", "type": "str", "layer": "shoot",
+        "default": "balanced", "live": False, "range": None,
+    },
+    "divere_density_gamma": {
+        "path": "io.divere_density_gamma", "type": "float", "layer": "print",
+        "default": 1.0 / 0.6, "live": False, "range": [0.5, 3.0],
     },
     # RFC-032's overscan and RFC-031's date back (API-SPEC §13).
     # Shoot layer and not live: every mark is exposure
@@ -324,12 +344,44 @@ NATIVE_ONLY = {
         "path": "camera.filter", "type": "str", "layer": "shoot",
         "default": "", "live": False, "range": None,
     },
+    "diffusion_active": {
+        "path": "camera.optical_diffusion_active", "type": "bool", "layer": "shoot",
+        "default": False, "live": False, "range": None,
+    },
+    "diffusion_strength": {
+        "path": "camera.optical_diffusion_strength", "type": "float", "layer": "shoot",
+        "default": 0.25, "live": False, "range": [0.0, 1.0],
+    },
     # The stops a clipped highlight is given back for the back-reflection halo
     # (a film with no anti-halation layer). The reference's "no" preset is
     # Gaussian bounces and has no such model.
     "halation_headroom_ev": {
         "path": "film_render.halation.headroom_ev", "type": "float", "layer": "shoot",
         "default": 4.0, "live": False, "range": [0.0, 8.0],
+    },
+    "grain_blur": {
+        "path": "film_render.grain.blur", "type": "float", "layer": "shoot",
+        "default": 0.65, "live": False, "range": [0.0, 10.0],
+    },
+    "enlarger_lens_blur": {
+        "path": "enlarger.lens_blur", "type": "float", "layer": "print",
+        "default": 0.0, "live": False, "range": [0.0, 20.0],
+    },
+    "scanner_unsharp_radius": {
+        "path": "scanner.unsharp_mask.0", "type": "float", "layer": "print",
+        "default": 0.7, "live": False, "range": [0.0, 20.0],
+    },
+    "scanner_unsharp_amount": {
+        "path": "scanner.unsharp_mask.1", "type": "float", "layer": "print",
+        "default": 0.7, "live": False, "range": [0.0, 4.0],
+    },
+    "print_contrast": {
+        "path": "print_render.density_curves_morph.gamma_factor", "type": "float", "layer": "print",
+        "default": 1.0, "live": False, "range": [0.6, 1.6],
+    },
+    "developer_exhaustion": {
+        "path": "print_render.density_curves_morph.developer_exhaustion", "type": "float", "layer": "print",
+        "default": 0.0, "live": False, "range": [0.0, 1.0],
     },
 }
 

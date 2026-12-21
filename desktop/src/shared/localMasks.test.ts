@@ -45,8 +45,9 @@ describe('local Post-Dev regions',()=>{
     const bypass=filePixels(src,{width:w,height:h},GEOMETRY_DEFAULT,{...a,enabled:false},{width:w,height:h},PROPHOTO_MID_GREY);expect(bypass).toEqual(src);
   });
   it('negative black and white move in both directions and neutral stays exact',()=>{
-    const src=new Float32Array([.3,.3,.3,1]);const run=(blackPoint:number,whitePoint:number)=>{const px=src.slice();applyLayer2(px,1,1,{...ADJUSTMENTS_DEFAULT,blackPoint,whitePoint},PROPHOTO_MID_GREY);return px[0]!;};
+    const run=(blackPoint:number,whitePoint:number,value=.3)=>{const px=new Float32Array([value,value,value,1]);applyLayer2(px,1,1,{...ADJUSTMENTS_DEFAULT,blackPoint,whitePoint},PROPHOTO_MID_GREY);return px[0]!;};
     expect(run(-15,0)).toBeGreaterThan(run(0,0));expect(run(15,0)).toBeLessThan(run(0,0));
-    expect(run(0,-15)).toBeLessThan(run(0,0));expect(run(0,15)).toBeGreaterThan(run(0,0));
+    expect(run(0,-15,.8)).toBeLessThan(run(0,0,.8));expect(run(0,15,.8)).toBeGreaterThan(run(0,0,.8));
+    expect(run(0,100)).toBe(run(0,0));expect(run(100,0,.8)).toBe(run(0,0,.8));
   });
 });

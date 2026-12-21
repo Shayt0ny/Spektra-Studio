@@ -1,336 +1,318 @@
-// edge_raster.cpp -- see edge_raster.hpp. Not compiled on Apple, where
-// overscan.cpp keeps CoreGraphics, CoreText and vImage.
+// edge_raster.cpp -- see edge_raster.hpp. Off Apple only (the Mac's build globs pipeline/*.cpp and keeps
+// CoreText), so the whole translation unit is guarded.
 #ifndef __APPLE__
 #include "edge_raster.hpp"
 
 #include <algorithm>
-#include <atomic>
+#include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <thread>
 
-#define STB_TRUETYPE_IMPLEMENTATION
 #define STBTT_STATIC
+#define STB_TRUETYPE_IMPLEMENTATION
 #include "../../third_party/stb/stb_truetype.h"
+#include "spk_imprint_fonts.hpp"
 
-namespace spk::edge {
+namespace spk::edge_raster {
 
-Affine Affine::rotate(double r) {
-    const double c = std::cos(r), s = std::sin(r);
-    return {c, s, -s, c, 0, 0};
+Affine Affine::then(const Affine& o) const {
+    Affine r;
+    r.a = o.a * a + o.c * b;
+    r.b = o.b * a + o.d * b;
+    r.c = o.a * c + o.c * d;
+    r.d = o.b * c + o.d * d;
+    r.e = o.a * e + o.c * f + o.e;
+    r.f = o.b * e + o.d * f + o.f;
+    return r;
 }
 
-// ---------------------------------------------------------------------------
-// Coverage. Each fill deposits the signed area every edge covers in each
-// cell of a row (the accumulation rasteriser of font-rs / libart), then a
-// running sum along the row is the winding-weighted coverage: exact for
-// straight edges, with no sub-sampling grid. |sum| clamped to 1 is the
-// non-zero rule for the overlaps a glyph or a mark ever has.
-// ---------------------------------------------------------------------------
-
-Canvas::Canvas(int w, int h)
-    : w_(std::max(w, 0)), h_(std::max(h, 0)), grey_(size_t(w_) * size_t(h_), 0.0f),
-      acc_(size_t(w_ + 2) * size_t(h_), 0.0f) {}
-
-void Canvas::line(Point p0, Point p1) {
-    if (p0.y == p1.y) return;
-    double dir = 1.0;
-    if (p0.y > p1.y) { std::swap(p0, p1); dir = -1.0; }
-    if (p1.y <= 0.0 || p0.y >= h_) return;
-    const double dxdy = (p1.x - p0.x) / (p1.y - p0.y);
-    const size_t stride = size_t(w_) + 2;
-    // Left of the bitmap, coverage only depends on the crossing: clamp x to
-    // [0, w] so it lands in column 0 or the spare columns at the right.
-    auto clampx = [&](double x) { return std::clamp(x, 0.0, double(w_)); };
-    const int ystart = std::max(0, int(std::floor(p0.y)));
-    const int yend = std::min(h_, int(std::ceil(p1.y)));
-    for (int y = ystart; y < yend; ++y) {
-        const double ya = std::max(double(y), p0.y), yb = std::min(double(y + 1), p1.y);
-        const double dy = yb - ya;
-        if (dy <= 0.0) continue;
-        const double xa = clampx(p0.x + (ya - p0.y) * dxdy), xb = clampx(p0.x + (yb - p0.y) * dxdy);
-        const double d = dy * dir;
-        float* row = acc_.data() + size_t(y) * stride;
-        const double x0 = std::min(xa, xb), x1 = std::max(xa, xb);
-        const double x0floor = std::floor(x0);
-        const int x0i = int(x0floor);
-        const int x1i = int(std::ceil(x1));
-        if (x1i <= x0i + 1) {
-            // Within one cell: the trapezoid's share left of its mid-x.
-            const double xmf = 0.5 * (xa + xb) - x0floor;
-            row[x0i] += float(d - d * xmf);
-            row[x0i + 1] += float(d * xmf);
-        } else {
-            const double s = 1.0 / (x1 - x0);
-            const double x0f = x0 - x0floor;
-            const double a0 = 0.5 * s * (1.0 - x0f) * (1.0 - x0f);
-            const double x1f = x1 - std::ceil(x1) + 1.0;
-            const double am = 0.5 * s * x1f * x1f;
-            row[x0i] += float(d * a0);
-            if (x1i == x0i + 2) {
-                row[x0i + 1] += float(d * (1.0 - a0 - am));
-            } else {
-                const double a1 = s * (1.5 - x0f);
-                row[x0i + 1] += float(d * (a1 - a0));
-                for (int xi = x0i + 2; xi < x1i - 1; ++xi) row[xi] += float(d * s);
-                const double a2 = a1 + double(x1i - x0i - 3) * s;
-                row[x1i - 1] += float(d * (1.0 - a2 - am));
-            }
-            row[x1i] += float(d * am);
-        }
-    }
-}
-
-void Canvas::fill(const std::vector<Contour>& path, double gain) {
-    if (w_ <= 0 || h_ <= 0) return;
-    std::fill(acc_.begin(), acc_.end(), 0.0f);
-    int ymin = h_, ymax = -1;
-    for (const Contour& c : path) {
-        for (size_t k = 0; k < c.size(); ++k) {
-            const Point& a = c[k];
-            const Point& b = c[(k + 1) % c.size()];
-            line(a, b);
-            ymin = std::min(ymin, int(std::floor(std::min(a.y, b.y))));
-            ymax = std::max(ymax, int(std::ceil(std::max(a.y, b.y))));
-        }
-    }
-    ymin = std::max(ymin, 0);
-    ymax = std::min(ymax, h_);
-    const float g = float(std::clamp(gain, 0.0, 1.0));
-    const size_t stride = size_t(w_) + 2;
-    for (int y = ymin; y < ymax; ++y) {
-        const float* row = acc_.data() + size_t(y) * stride;
-        float* out = grey_.data() + size_t(y) * size_t(w_);
-        float sum = 0.0f;
-        for (int x = 0; x < w_; ++x) {
-            sum += row[x];
-            const float a = std::min(std::fabs(sum), 1.0f);
-            if (a > 0.0f) out[x] = g * a + out[x] * (1.0f - a);
-        }
-    }
-}
-
-void Canvas::coverage(std::vector<float>& out) const {
-    out.resize(grey_.size());
-    for (size_t i = 0; i < grey_.size(); ++i)
-        out[i] = std::round(std::clamp(grey_[i], 0.0f, 1.0f) * 255.0f) * (1.0f / 255.0f);
-}
-
-Contour circle(Point centre, double r, double px_per_unit) {
-    // Chord sagitta r (1 - cos(pi / n)) <= 0.01 px.
-    const double rp = std::max(r * px_per_unit, 1e-6);
-    const int n = std::clamp(int(std::ceil(M_PI / std::acos(std::max(-1.0, 1.0 - 0.01 / rp)))), 12, 4096);
-    Contour c(static_cast<size_t>(n));
-    for (int k = 0; k < n; ++k) {
-        const double a = 2.0 * M_PI * k / n;
-        c[size_t(k)] = {centre.x + r * std::cos(a), centre.y + r * std::sin(a)};
-    }
-    return c;
-}
-
-// ---------------------------------------------------------------------------
-// Fonts
-// ---------------------------------------------------------------------------
 namespace {
 
-struct Font {
+// --- fonts ----------------------------------------------------------------------------------------
+
+struct Face {
     std::vector<unsigned char> data;
     stbtt_fontinfo info{};
-    double units_per_em = 1000.0;
+    float units_per_em = 1000;
 };
 
-std::mutex g_font_mutex;
-std::string g_font_dir;
-std::map<std::string, std::unique_ptr<Font>> g_fonts;
-
-const char* file_for(const char* name) {
-    const std::string n = name ? name : "";
-    if (n == "HelveticaNeue-Bold" || n == "HelveticaNeue-Medium") return "texgyreheros-bold.otf";
-    if (n == "ArialNarrow") return "texgyreheroscn-regular.otf";
-    if (n == "Menlo-Bold" || n == "Menlo") return "DejaVuSansMono-Bold.ttf";
-    return "texgyreheros-regular.otf";
+const Face* face(const char* name, std::string& error) {
+    static std::mutex lock;
+    std::lock_guard<std::mutex> guard(lock);
+    static std::map<std::string,std::unique_ptr<Face>> cache;
+    const std::string key=name?name:"";
+    if (auto it=cache.find(key);it!=cache.end()) return it->second.get();
+    const unsigned char* data=spk::imprint::font_data::regular;
+    if(key.find("Menlo")!=std::string::npos) data=spk::imprint::font_data::mono_bold;
+    else if(key.find("Bold")!=std::string::npos || key.find("Medium")!=std::string::npos) data=spk::imprint::font_data::bold;
+    auto f=std::make_unique<Face>();
+    if(!stbtt_InitFont(&f->info,data,0)){error="cannot initialize bundled edge font";return nullptr;}
+    const float scale=stbtt_ScaleForMappingEmToPixels(&f->info,1.0f);
+    f->units_per_em=scale>0?1.0f/scale:1000.0f;
+    const Face* result=f.get();cache.emplace(key,std::move(f));return result;
 }
 
-const Font* font_for(const char* name) {
-    const std::string file = file_for(name);
-    std::lock_guard<std::mutex> lock(g_font_mutex);
-    auto it = g_fonts.find(file);
-    if (it != g_fonts.end()) return it->second.get();
-    auto font = std::make_unique<Font>();
-    const std::string path = g_font_dir + "/" + file;
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) { g_fonts[file] = nullptr; return nullptr; }
-    std::fseek(f, 0, SEEK_END);
-    const long size = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
-    font->data.resize(size_t(std::max(size, 0L)));
-    const bool read = size > 0 && std::fread(font->data.data(), 1, font->data.size(), f) == font->data.size();
-    std::fclose(f);
-    if (!read || !stbtt_InitFont(&font->info, font->data.data(),
-                                 stbtt_GetFontOffsetForIndex(font->data.data(), 0))) {
-        g_fonts[file] = nullptr;
-        return nullptr;
-    }
-    font->units_per_em = 1.0 / double(stbtt_ScaleForMappingEmToPixels(&font->info, 1.0f));
-    const Font* out = font.get();
-    g_fonts[file] = std::move(font);
-    return out;
-}
-
-// UTF-8 to code points; a malformed byte stands for itself.
+// UTF-8 to code points (a malformed byte stands for itself).
 std::vector<int> codepoints(const std::string& s) {
     std::vector<int> out;
-    for (size_t i = 0; i < s.size();) {
+    size_t i = 0;
+    while (i < s.size()) {
         const unsigned char c = static_cast<unsigned char>(s[i]);
-        int n = c < 0x80 ? 0 : (c >> 5) == 6 ? 1 : (c >> 4) == 14 ? 2 : (c >> 3) == 30 ? 3 : -1;
-        if (n < 0 || i + size_t(n) >= s.size() + (n == 0 ? 1 : 0)) { out.push_back(c); ++i; continue; }
-        int cp = n == 0 ? c : n == 1 ? (c & 0x1F) : n == 2 ? (c & 0x0F) : (c & 0x07);
-        bool ok = true;
-        for (int k = 1; k <= n; ++k) {
+        const int n = c >= 0xF0 && c < 0xF8 ? 3 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xC0 && c < 0xE0 ? 1 : 0;
+        int cp = n == 3 ? (c & 0x07) : n == 2 ? (c & 0x0F) : n == 1 ? (c & 0x1F) : c;
+        bool ok = n > 0 && i + size_t(n) < s.size();
+        for (int k = 1; ok && k <= n; ++k) {
             const unsigned char cc = static_cast<unsigned char>(s[i + size_t(k)]);
-            if ((cc & 0xC0) != 0x80) { ok = false; break; }
-            cp = (cp << 6) | (cc & 0x3F);
+            if ((cc & 0xC0) != 0x80) ok = false;
+            else cp = (cp << 6) | (cc & 0x3F);
         }
-        if (!ok) { out.push_back(c); ++i; continue; }
-        out.push_back(cp);
-        i += size_t(n) + 1;
+        if (ok) { out.push_back(cp); i += size_t(n) + 1; }
+        else { out.push_back(c); ++i; }
     }
     return out;
 }
 
-void flatten_quad(Point p0, Point p1, Point p2, Contour& out) {
-    const double dd = std::hypot(p0.x - 2 * p1.x + p2.x, p0.y - 2 * p1.y + p2.y);
-    const int n = std::clamp(int(std::ceil(std::sqrt(dd / 0.05))), 1, 256);
-    for (int k = 1; k <= n; ++k) {
-        const double t = double(k) / n, u = 1.0 - t;
-        out.push_back({u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x,
-                       u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y});
-    }
-}
+// --- layout ----------------------------------------------------------------------------------------
 
-void flatten_cubic(Point p0, Point p1, Point p2, Point p3, Contour& out) {
-    const double dd = std::max(std::hypot(p0.x - 2 * p1.x + p2.x, p0.y - 2 * p1.y + p2.y),
-                               std::hypot(p1.x - 2 * p2.x + p3.x, p1.y - 2 * p2.y + p3.y));
-    const int n = std::clamp(int(std::ceil(std::sqrt(1.5 * dd / 0.05))), 1, 256);
-    for (int k = 1; k <= n; ++k) {
-        const double t = double(k) / n, u = 1.0 - t;
-        const double a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
-        out.push_back({a * p0.x + b * p1.x + c * p2.x + d * p3.x, a * p0.y + b * p1.y + c * p2.y + d * p3.y});
+struct Placed { int glyph; double x; };
+
+// Each glyph's pen position along the baseline (user units), and the line's advance.
+double layout(const Face& f, double size, const std::string& text, double tracking, std::vector<Placed>* out) {
+    const double sc = size / f.units_per_em;
+    double pen = 0;
+    int prev = 0;
+    for (int cp : codepoints(text)) {
+        const int g = stbtt_FindGlyphIndex(&f.info, cp);
+        if (prev && g) pen += sc * stbtt_GetGlyphKernAdvance(&f.info, prev, g);
+        if (out) out->push_back({g, pen});
+        int adv = 0, lsb = 0;
+        stbtt_GetGlyphHMetrics(&f.info, g, &adv, &lsb);
+        pen += sc * adv + tracking;
+        prev = g;
     }
+    return pen;
 }
 
 }  // namespace
 
-void set_font_directory(const std::string& dir) {
-    std::lock_guard<std::mutex> lock(g_font_mutex);
-    if (dir != g_font_dir) g_fonts.clear();
-    g_font_dir = dir;
-}
+// --- the rasteriser ---------------------------------------------------------------------------------
+//
+// Signed-area accumulation (as font-rs): every edge adds its covered area to the pixel it crosses and
+// its cover to the next, and a running sum along each row gives the coverage. Rows are accumulated
+// on their own with x clamped to [0, w], so geometry past the bitmap's sides lands at its edges and
+// never in the next row; |sum| clamped to 1 is the nonzero rule for the shapes drawn here.
 
-bool text_width(const char* name, double size, const std::string& text, double tracking, double& width) {
-    const Font* font = font_for(name);
-    if (!font) return false;
-    const double scale = size / font->units_per_em;
-    width = 0.0;
-    for (int cp : codepoints(text)) {
-        int advance = 0, lsb = 0;
-        stbtt_GetCodepointHMetrics(&font->info, cp, &advance, &lsb);
-        width += advance * scale + tracking;
-    }
-    return true;
-}
-
-bool text_outline(const char* name, double size, const std::string& text, double tracking,
-                  double glyph_xscale, const Affine& to_px, std::vector<Contour>& out) {
-    const Font* font = font_for(name);
-    if (!font) return false;
-    const double scale = size / font->units_per_em;
-    double pen = 0.0;
-    for (int cp : codepoints(text)) {
-        const int glyph = stbtt_FindGlyphIndex(&font->info, cp);
-        int advance = 0, lsb = 0;
-        stbtt_GetGlyphHMetrics(&font->info, glyph, &advance, &lsb);
-        stbtt_vertex* v = nullptr;
-        const int n = stbtt_GetGlyphShape(&font->info, glyph, &v);
-        // Font units (y up) -> this glyph in text space -> pixels.
-        const Affine glyph_to_px = to_px.then_after(
-            Affine::translate(pen, 0.0).then_after(Affine::scale(scale * glyph_xscale, scale)));
-        auto px = [&](double x, double y) { return glyph_to_px.apply({x, y}); };
-        Contour* cur = nullptr;
-        Point last{0, 0};
-        for (int k = 0; k < n; ++k) {
-            const stbtt_vertex& e = v[k];
-            const Point p = px(e.x, e.y);
-            switch (e.type) {
-            case STBTT_vmove:
-                out.emplace_back();
-                cur = &out.back();
-                cur->push_back(p);
-                break;
-            case STBTT_vline:
-                if (cur) cur->push_back(p);
-                break;
-            case STBTT_vcurve:
-                if (cur) flatten_quad(last, px(e.cx, e.cy), p, *cur);
-                break;
-            case STBTT_vcubic:
-                if (cur) flatten_cubic(last, px(e.cx, e.cy), px(e.cx1, e.cy1), p, *cur);
-                break;
-            default:
-                break;
+void Bitmap::fill(const std::vector<std::vector<Pt>>& contours, double gain) {
+    double xmin = 1e300, xmax = -1e300, ymin = 1e300, ymax = -1e300;
+    for (const auto& c : contours)
+        for (const Pt& p : c) { xmin = std::min(xmin, p.x); xmax = std::max(xmax, p.x); ymin = std::min(ymin, p.y); ymax = std::max(ymax, p.y); }
+    if (!(xmax > xmin) || !(ymax > ymin)) return;
+    // This op's own box inside the bitmap.
+    const int bx0 = std::clamp(int(std::floor(xmin)), 0, w_), bx1 = std::clamp(int(std::ceil(xmax)) + 1, 0, w_);
+    const int by0 = std::clamp(int(std::floor(ymin)), 0, h_), by1 = std::clamp(int(std::ceil(ymax)) + 1, 0, h_);
+    const int bw = bx1 - bx0, bh = by1 - by0;
+    if (bw <= 0 || bh <= 0) return;
+    const int stride = bw + 3;
+    std::vector<float> acc(size_t(stride) * size_t(bh), 0.0f);
+    auto line = [&](Pt p0, Pt p1) {
+        double x0 = std::clamp(p0.x - bx0, 0.0, double(bw)), y0 = p0.y - by0;
+        double x1 = std::clamp(p1.x - bx0, 0.0, double(bw)), y1 = p1.y - by0;
+        if (y0 == y1) return;
+        double dir = 1.0;
+        if (y0 > y1) { std::swap(x0, x1); std::swap(y0, y1); dir = -1.0; }
+        const double dxdy = (x1 - x0) / (y1 - y0);
+        double x = x0;
+        if (y0 < 0) x -= y0 * dxdy;
+        const int ys = std::max(0, int(std::floor(y0)));
+        const int ye = std::min(bh, int(std::ceil(y1)));
+        for (int y = ys; y < ye; ++y) {
+            float* row = acc.data() + size_t(y) * size_t(stride);
+            const double dy = std::min(double(y + 1), y1) - std::max(double(y), y0);
+            const double xnext = x + dxdy * dy;
+            const double d = dy * dir;
+            const double xa = std::min(x, xnext), xb = std::max(x, xnext);
+            const double xaf = std::floor(xa);
+            const int xai = int(xaf);
+            const double xbc = std::ceil(xb);
+            const int xbi = int(xbc);
+            if (xbi <= xai + 1) {
+                const double xmf = 0.5 * (x + xnext) - xaf;
+                row[xai] += float(d - d * xmf);
+                row[xai + 1] += float(d * xmf);
+            } else {
+                const double s = 1.0 / (xb - xa);
+                const double x0f = xa - xaf;
+                const double a0 = 0.5 * s * (1.0 - x0f) * (1.0 - x0f);
+                const double x1f = xb - xbc + 1.0;
+                const double am = 0.5 * s * x1f * x1f;
+                row[xai] += float(d * a0);
+                if (xbi == xai + 2) {
+                    row[xai + 1] += float(d * (1.0 - a0 - am));
+                } else {
+                    const double a1 = s * (1.5 - x0f);
+                    row[xai + 1] += float(d * (a1 - a0));
+                    for (int xi = xai + 2; xi < xbi - 1; ++xi) row[xi] += float(d * s);
+                    const double a2 = a1 + double(xbi - xai - 3) * s;
+                    row[xbi - 1] += float(d * (1.0 - a2 - am));
+                }
+                row[xbi] += float(d * am);
             }
-            last = p;
+            x = xnext;
         }
-        stbtt_FreeShape(&font->info, v);
-        pen += advance * scale + tracking;
+    };
+    for (const auto& c : contours) {
+        if (c.size() < 2) continue;
+        for (size_t i = 0; i < c.size(); ++i) line(c[i], c[(i + 1) % c.size()]);
     }
+    const float g = float(std::clamp(gain, 0.0, 1.0));
+    for (int y = 0; y < bh; ++y) {
+        const float* row = acc.data() + size_t(y) * size_t(stride);
+        float* dst = px_.data() + size_t(by0 + y) * size_t(w_) + size_t(bx0);
+        float sum = 0;
+        for (int x = 0; x < bw; ++x) {
+            sum += row[x];
+            const float cov = std::min(1.0f, std::fabs(sum));
+            if (cov > 0) dst[x] = g * cov + dst[x] * (1.0f - cov);   // an opaque grey over what is there
+        }
+    }
+}
+
+void Bitmap::fill_polygon(const std::vector<double>& xy, const Affine& m, double gain) {
+    std::vector<Pt> c;
+    for (size_t k = 0; k + 1 < xy.size(); k += 2) {
+        Pt p;
+        m.apply(xy[k], xy[k + 1], p.x, p.y);
+        c.push_back(p);
+    }
+    fill({c}, gain);
+}
+
+void Bitmap::fill_ellipse(double cx, double cy, double rx, double ry, const Affine& m, double gain) {
+    // As a polygon fine enough that its sagitta is far below a pixel.
+    double X0, Y0, X1, Y1;
+    m.apply(cx, cy, X0, Y0);
+    m.apply(cx + rx, cy + ry, X1, Y1);
+    const double rpx = std::max(std::fabs(X1 - X0), std::fabs(Y1 - Y0)) + 1.0;
+    const int n = std::clamp(int(std::ceil(M_PI / std::acos(std::max(0.0, 1.0 - 0.02 / rpx)))), 16, 1024);
+    std::vector<Pt> c(static_cast<size_t>(n));
+    for (int k = 0; k < n; ++k) {
+        const double a = 2.0 * M_PI * k / n;
+        m.apply(cx + rx * std::cos(a), cy + ry * std::sin(a), c[size_t(k)].x, c[size_t(k)].y);
+    }
+    fill({c}, gain);
+}
+
+bool Bitmap::fill_text(const char* font, double size, const std::string& text, double tracking, double glyph_x,
+                       const Affine& m, double gain, std::string& error) {
+    const Face* f = face(font, error);
+    if (!f) return false;
+    std::vector<Placed> placed;
+    layout(*f, size, text, tracking, &placed);
+    const double sc = size / f->units_per_em;
+    std::vector<std::vector<Pt>> contours;
+    for (const Placed& p : placed) {
+        if (!p.glyph) continue;
+        stbtt_vertex* v = nullptr;
+        const int n = stbtt_GetGlyphShape(&f->info, p.glyph, &v);
+        // font units, y up -> text space -> user (x, -y) -> bitmap
+        auto map = [&](double gx, double gy) {
+            Pt q;
+            m.apply(p.x + gx * sc * glyph_x, -gy * sc, q.x, q.y);
+            return q;
+        };
+        Pt cur{0, 0};
+        double cx = 0, cy = 0;   // the pen in font units
+        for (int i = 0; i < n; ++i) {
+            const stbtt_vertex& e = v[i];
+            if (e.type == STBTT_vmove) {
+                contours.emplace_back();
+                cx = e.x; cy = e.y;
+                cur = map(cx, cy);
+                contours.back().push_back(cur);
+            } else if (e.type == STBTT_vline) {
+                cx = e.x; cy = e.y;
+                cur = map(cx, cy);
+                if (!contours.empty()) contours.back().push_back(cur);
+            } else if (e.type == STBTT_vcurve || e.type == STBTT_vcubic) {
+                // Flattened in bitmap space, about a tenth of a pixel from the curve.
+                const Pt p0 = cur, p3 = map(e.x, e.y);
+                const Pt c1 = map(e.cx, e.cy);
+                const Pt c2 = e.type == STBTT_vcubic ? map(e.cx1, e.cy1) : c1;
+                const double len = std::hypot(c1.x - p0.x, c1.y - p0.y) + std::hypot(c2.x - c1.x, c2.y - c1.y) +
+                                   std::hypot(p3.x - c2.x, p3.y - c2.y);
+                const int steps = std::clamp(int(std::ceil(std::sqrt(len * 4.0))), 1, 64);
+                for (int k = 1; k <= steps; ++k) {
+                    const double t = double(k) / steps, u = 1.0 - t;
+                    Pt q;
+                    if (e.type == STBTT_vcurve) {
+                        q.x = u * u * p0.x + 2 * u * t * c1.x + t * t * p3.x;
+                        q.y = u * u * p0.y + 2 * u * t * c1.y + t * t * p3.y;
+                    } else {
+                        q.x = u * u * u * p0.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * p3.x;
+                        q.y = u * u * u * p0.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * p3.y;
+                    }
+                    if (!contours.empty()) contours.back().push_back(q);
+                }
+                cx = e.x; cy = e.y;
+                cur = p3;
+            }
+        }
+        stbtt_FreeShape(&f->info, v);
+    }
+    fill(contours, gain);
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// Blur
-// ---------------------------------------------------------------------------
-namespace {
-
-template <class F>
-void for_each_line(int lines, F&& fn) {
-    const int workers = std::min(lines, int(std::max(1u, std::thread::hardware_concurrency())));
-    if (workers <= 1) { for (int i = 0; i < lines; ++i) fn(i); return; }
-    std::atomic<int> next{0};
-    auto work = [&] { for (int i; (i = next.fetch_add(1)) < lines;) fn(i); };
-    std::vector<std::thread> pool;
-    for (int t = 1; t < workers; ++t) pool.emplace_back(work);
-    work();
-    for (auto& th : pool) th.join();
+std::vector<float> Bitmap::coverage() const {
+    std::vector<float> out(px_.size());
+    for (size_t i = 0; i < px_.size(); ++i) out[i] = std::round(std::clamp(px_[i], 0.0f, 1.0f) * 255.0f) * (1.0f / 255.0f);
+    return out;
 }
 
-}  // namespace
+double text_width(const char* font, double size, const std::string& text, double tracking) {
+    std::string error;
+    const Face* f = face(font, error);
+    return f ? layout(*f, size, text, tracking, nullptr) : 0.0;
+}
 
-void blur(std::vector<float>& plane, int w, int h, const std::vector<float>& kernel) {
-    if (w <= 0 || h <= 0 || kernel.empty()) return;
-    const int r = int(kernel.size() / 2);
-    std::vector<float> tmp(plane.size());
-    for_each_line(h, [&](int y) {
-        const float* src = plane.data() + size_t(y) * size_t(w);
+void soften(std::vector<float>& img, int w, int h, const std::vector<float>& k) {
+    const int r = int(k.size() / 2);
+    if (r <= 0 || w <= 0 || h <= 0) return;
+    std::vector<float> tmp(img.size());
+    const unsigned threads = std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
+    auto run = [&](int n, auto&& fn) {
+        std::vector<std::thread> pool;
+        for (unsigned t = 0; t < threads; ++t)
+            pool.emplace_back([&, t] { for (int i = int(t); i < n; i += int(threads)) fn(i); });
+        for (auto& th : pool) th.join();
+    };
+    // along x, edges extended
+    run(h, [&](int y) {
+        const float* src = img.data() + size_t(y) * size_t(w);
         float* dst = tmp.data() + size_t(y) * size_t(w);
         for (int x = 0; x < w; ++x) {
-            float acc = 0.0f;
-            for (int k = -r; k <= r; ++k) acc += kernel[size_t(k + r)] * src[std::clamp(x + k, 0, w - 1)];
-            dst[x] = acc;
+            float s = 0;
+            for (int j = -r; j <= r; ++j) s += k[size_t(j + r)] * src[std::clamp(x + j, 0, w - 1)];
+            dst[x] = s;
         }
     });
-    for_each_line(w, [&](int x) {
+    // along y
+    run(w, [&](int x) {
         for (int y = 0; y < h; ++y) {
-            float acc = 0.0f;
-            for (int k = -r; k <= r; ++k)
-                acc += kernel[size_t(k + r)] * tmp[size_t(std::clamp(y + k, 0, h - 1)) * size_t(w) + size_t(x)];
-            plane[size_t(y) * size_t(w) + size_t(x)] = acc;
+            float s = 0;
+            for (int j = -r; j <= r; ++j) s += k[size_t(j + r)] * tmp[size_t(std::clamp(y + j, 0, h - 1)) * size_t(w) + size_t(x)];
+            img[size_t(y) * size_t(w) + size_t(x)] = s;
         }
     });
 }
 
-}  // namespace spk::edge
+}  // namespace spk::edge_raster
 #endif  // !__APPLE__
+

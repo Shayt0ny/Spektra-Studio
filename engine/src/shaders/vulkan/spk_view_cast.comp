@@ -1,0 +1,17 @@
+#version 450
+// Residual developed-image cast correction. Separate from negative inversion.
+layout(local_size_x=256) in;
+layout(binding=0,std430) readonly buffer Input { float v[]; } src;
+layout(binding=1,std430) readonly buffer Config { float v[]; } gain;
+layout(binding=2,std430) readonly buffer Meta { uint v[]; } n;
+layout(binding=3,std430) writeonly buffer Output { float v[]; } dst;
+float decode(float x){return x<.03125?x/16.0:pow(x,1.8);}
+float encode(float x){return x<.001953125?x*16.0:pow(x,1.0/1.8);}
+void main(){
+  uint i=gl_GlobalInvocationID.y*(gl_NumWorkGroups.x*gl_WorkGroupSize.x)+gl_GlobalInvocationID.x;if(i>=n.v[0])return;
+  vec3 c=max(vec3(src.v[3u*i],src.v[3u*i+1u],src.v[3u*i+2u]),vec3(0));
+  vec3 linear=vec3(decode(c.r),decode(c.g),decode(c.b)),out_c=linear*vec3(gain.v[0],gain.v[1],gain.v[2]);
+  float y=dot(linear,vec3(.28804,.711874,.000086)),out_y=dot(out_c,vec3(.28804,.711874,.000086));
+  out_c*=out_y>1e-12?y/out_y:1.0;
+  dst.v[3u*i]=encode(out_c.r);dst.v[3u*i+1u]=encode(out_c.g);dst.v[3u*i+2u]=encode(out_c.b);
+}

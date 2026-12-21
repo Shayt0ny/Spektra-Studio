@@ -34,6 +34,8 @@ import {
 import { settingsStore } from '../state/settings';
 import { turned } from '@shared/geometry';
 import { platform } from '../platform';
+import { lighttableStore } from '../lighttable/review';
+import { openTutorial, tutorialStore } from '../state/tutorial';
 
 /** The Ctrl chords the menu owns; keys.ts leaves them to the menu in Tauri. */
 export const MENU_CHORDS = new Set([
@@ -60,11 +62,11 @@ export const MENU_CHORDS = new Set([
   'f11',
 ]);
 
-const item = (text: string, action: () => void, accelerator?: string) => {
+const item = (text: string, action: () => void, accelerator?: string, duringReview = false) => {
   const webKeys = webviewOwnsMenuKeys();
   return MenuItem.new({
     text: webKeys && accelerator ? `${text}\t${accelerator.replace('CmdOrCtrl', 'Ctrl')}` : text,
-    action: () => { if (!sessionStore.getState().batchExporting) action(); },
+    action: () => { if(typeof document!=='undefined'&&document.querySelector('[data-update-notice]'))return;const state=sessionStore.getState();if(state.hostState.phase==='choosing'&&accelerator!=='CmdOrCtrl+Q')return;if (!state.batchExporting && (duringReview || (!lighttableStore.getState().open && !tutorialStore.getState().open))) action(); },
     accelerator: webKeys ? undefined : accelerator,
   });
 };
@@ -80,7 +82,7 @@ export async function installMenu(): Promise<void> {
       await sep(),
       await item(tz('Settings…', '设置…'), () => setPages({ settingsOpen: true }), 'CmdOrCtrl+,'),
       await sep(),
-      await item(tz('Quit', '退出'), () => void import('@tauri-apps/api/window').then((w) => w.getCurrentWindow().close()), 'CmdOrCtrl+Q'),
+      await item(tz('Quit', '退出'), () => void import('@tauri-apps/api/window').then((w) => w.getCurrentWindow().close()), 'CmdOrCtrl+Q', true),
     ],
   });
   const edit = await Submenu.new({
@@ -167,7 +169,14 @@ export async function installMenu(): Promise<void> {
       await item(tz('Show Logs', '显示日志'), () => void platform().appPaths().then((p) => platform().reveal(p.logs))),
     ],
   });
-  const menu = await Menu.new({ items: [file, edit, view, frame, crop, tool, help] });
+  const tutorial = await Submenu.new({
+    text: tz('T&utorial', '教程(&U)'),
+    items: [
+      await item(tz('1 · Film, paper and scanning', '1 · 胶卷、相纸与扫描'), () => openTutorial('materials'), undefined, true),
+      await item(tz('2 · What the settings do', '2 · 这些设置做什么'), () => openTutorial('settings'), undefined, true),
+    ],
+  });
+  const menu = await Menu.new({ items: [file, edit, view, frame, crop, tool, help, tutorial] });
   await menu.setAsAppMenu();
   void t;
 }

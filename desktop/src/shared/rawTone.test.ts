@@ -3,6 +3,13 @@ import {RAW_TONE_DEFAULT,decodeRawTone,rawToneActive} from './rawTone';
 import {decodeSidecar,encodeSidecar,newSidecar} from './sidecar';
 import {decodeWire} from './whiteBalance';
 describe('RAW colour recipe',()=>{
+  it('round-trips native saturation/vibrance, keeps them independent from Post-Dev and clamps imports',()=>{
+    const a=newSidecar();a.decode.rawTone=decodeRawTone({saturation:-25,vibrance:40});
+    expect(rawToneActive(a.decode.rawTone)).toBe(true);
+    expect(decodeSidecar(encodeSidecar(a)).decode.rawTone).toMatchObject({saturation:-25,vibrance:40});
+    expect(a.adjustments.saturation).toBe(0);
+    expect(decodeRawTone({vibrance:900,saturation:NaN})).toMatchObject({vibrance:100,saturation:0});
+  });
   it('preserves legacy defaults and inactive hue without enabling a source pass',()=>{
     expect(decodeRawTone({})).toEqual(RAW_TONE_DEFAULT);
     expect(rawToneActive(decodeRawTone({colorBalance:{master:{hue:120}}}))).toBe(false);

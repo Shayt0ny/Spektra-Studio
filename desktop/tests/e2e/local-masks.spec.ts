@@ -50,7 +50,7 @@ test('film strengths are visible without settings, percent input and negative bl
   const strength=page.getByTestId('effect-strength-halation').locator('input');await strength.fill('150 %');await strength.press('Enter');
   await expect(strength).toHaveValue('150 %');
   await page.getByRole('tab',{name:'Post-Dev',exact:true}).click();
-  for(const label of ['Black Point','White Point']){const input=page.getByRole('textbox',{name:`${label} value`,exact:true});await input.fill('-15');await input.press('Enter');await expect(input).toHaveValue('−15');}
+  for(const label of ['Blacks','Whites']){const input=page.getByRole('textbox',{name:`${label} value`,exact:true});await input.fill('-15');await input.press('Enter');await expect(input).toHaveValue('−15');}
   await page.setViewportSize({width:1100,height:680});await page.getByTestId('add-mask-radial').click();
   const overflow=await page.locator('[data-section=localMasks]').evaluate(el=>el.scrollWidth>el.clientWidth+1);expect(overflow).toBe(false);
 });

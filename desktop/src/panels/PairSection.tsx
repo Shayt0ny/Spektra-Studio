@@ -1,3 +1,4 @@
+import {HelpNote} from '../controls/HelpBubble';
 import { useState } from 'react';
 import { PillMenu, ScrubSlider, Section } from '../controls/controls';
 import { isPairPath, pairSpacing, PLACEMENT_DEFAULT, type PairLayer, type PairSide } from '@shared/pair';
@@ -15,7 +16,7 @@ export function PairSection() {
     ? pair.turned ? tz('Top frame', '上格') : tz('Left frame', '左格')
     : pair.turned ? tz('Bottom frame', '下格') : tz('Right frame', '右格');
   return <Section id="pair" title={tz('Photo Pair · Half Frame', '双图拼接 · 半格')} menu={[{ label: tz('Remove this pair', '移除此拼接'), onSelect: () => void removePair(), disabled: batch }]}>
-    <p className="caption">{tz('Two photos share one film frame. Add or replace either photo below; source files stay unchanged.', '将两张照片拼在同一胶片画面中。可分别添加或替换；原始文件不会修改。')}</p>
+    <HelpNote>{tz('Two photos share one film frame. Add or replace either photo below; source files stay unchanged.', '将两张照片拼在同一胶片画面中。可分别添加或替换；原始文件不会修改。')}</HelpNote>
     {(['film', 'left', 'right'] as PairLayer[]).map((l) => <button key={l} className={'row pair-layer' + (l === layer ? ' selected' : '')}
       aria-pressed={l === layer} disabled={batch} onClick={() => setPairLayer(l)} data-testid={`pair-layer-${l}`}>
       <span>{title(l)}</span><span className="caption">{l === 'film' ? `${pairSpacing(pair).toFixed(1)} mm` : pair[l]
@@ -29,7 +30,7 @@ export function PairSection() {
         disabled={pair.onStrip || batch} reason={tz('With Film Edge, the camera advance sets the gap.', '开启片边后，间距由相机过片决定。')}
         onChange={(v) => updatePair((p) => ({ ...p, spacingMM: v }), { defer: true })} />
       <button className="pill-menu" disabled={batch || (!pair.left && !pair.right)} onClick={swapPairHoles}>{tz('Swap the two frames', '两格对调')}</button>
-      <p className="caption">{tz('Click a frame on the canvas to edit it; drag a photograph from the strip to replace it.', '点击画布上的一格可编辑；从胶片条拖入照片可替换。')}</p>
+      <HelpNote>{tz('Click a frame on the canvas to edit it; drag a photograph from the strip to replace it.', '点击画布上的一格可编辑；从胶片条拖入照片可替换。')}</HelpNote>
     </> : hole && side ? <>
       <div className="row"><button className="pill-menu" disabled={batch || info?.[side]?.available === false} onClick={togglePairPlacing}>{placing ? tz('Done', '完成') : tz('Crop on the canvas', '在画布上裁剪')}</button>
         <button className="pill-menu" disabled={batch} onClick={() => setPairPlacement(side, (p) => ({ ...p, quarterTurns: (p.quarterTurns + 1) % 4 }), false)}>{tz('Turn', '旋转')}</button></div>
@@ -40,10 +41,11 @@ export function PairSection() {
         <button className="pill-menu" disabled={batch} onClick={() => void setPairHole(side, null)}>{tz('Remove', '移除')}</button>
         <button className="pill-menu" disabled={batch} onClick={() => setPairPlacement(side, () => ({ ...PLACEMENT_DEFAULT }), false)}>{tz('Reset crop', '重置裁剪')}</button></div>
       <button className="pill-menu" disabled={batch || info?.[side]?.available === false} onClick={() => click(hole.path)}>{tz('Open frame alone', '单独打开照片')}</button>
-      <p className="caption">{info?.[side]?.error ?? tz('Its exposure and white balance are in Input / Camera; its print is in Enlarger.', '这一格的曝光与白平衡在“输入 / 相机”中；印放在“放大机”中。')}</p>
+      {info?.[side]?.error && <p className="caption" role="alert">{info[side]!.error}</p>}
+      <HelpNote>{tz('Its exposure and white balance are in Input / Camera; its print is in Enlarger.', '这一格的曝光与白平衡在“输入 / 相机”中；印放在“放大机”中。')}</HelpNote>
     </> : side ? <>
       <button className="pill-menu" disabled={batch} onClick={() => setPicking(side)}>{tz('Add frame…', '添加照片…')}</button>
-      <p className="caption">{tz('An empty hole is unexposed film. Fill both to export.', '空格是未曝光胶片。两格均有照片才可导出。')}</p>
+      <HelpNote>{tz('An empty hole is unexposed film. Fill both to export.', '空格是未曝光胶片。两格均有照片才可导出。')}</HelpNote>
     </> : null}
     {picking && <div className="pair-picker" role="dialog" aria-label={tz('Choose a frame', '选择照片')}>
       <div className="row"><input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={tz('Filter by name', '按文件名筛选')} /><button className="pill-menu" onClick={() => setPicking(null)}>{tz('Cancel', '取消')}</button></div>

@@ -1,0 +1,18 @@
+#version 450
+// DiVERE density inversion, adapted to the engine's calibrated printing-density
+// basis (not scanner RGB / Status M). See WINDOWS_5219_DIVERE.md.
+layout(local_size_x = 256) in;
+layout(set=0,binding=0,std430) readonly buffer Input { float value[]; } src;
+layout(set=0,binding=1,std430) readonly buffer Params { float value[]; } p;
+layout(set=0,binding=2,std430) readonly buffer Meta { uint value[]; } meta;
+layout(set=0,binding=3,std430) writeonly buffer Output { float value[]; } dst;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= meta.value[0]) return;
+    vec3 d = vec3(src.value[3*i], src.value[3*i+1], src.value[3*i+2]);
+    // pivot + (density - pivot) * gamma - dmax, as in DiVERE.
+    vec3 positive = pow(vec3(10.0), vec3(p.value[10]) + (d - vec3(p.value[10])) * p.value[9]
+                        - vec3(p.value[11]) + vec3(p.value[12],p.value[13],p.value[14]));
+    for (uint c=0; c<3; ++c)
+        dst.value[3*i+c] = positive.x*p.value[c] + positive.y*p.value[3+c] + positive.z*p.value[6+c];
+}

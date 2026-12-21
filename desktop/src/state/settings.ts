@@ -11,6 +11,7 @@ import type { LanguageSetting } from '../i18n';
 import type { SideUnit } from '@shared/params';
 import type { PreviewGamut } from '../canvas/colorSpace';
 import { RENDER_PREFERENCES_DEFAULT, renderPreferences } from '@shared/renderPreferences';
+import type { SceneAdaptationMode } from '@shared/sceneAdaptation';
 
 export type InterfaceScale = 100 | 115 | 130;
 export const INTERFACE_SCALES: InterfaceScale[] = [100, 115, 130];
@@ -23,16 +24,23 @@ export function boundedPanelWidth(key: keyof typeof PANEL_WIDTHS, width: number)
 }
 
 export interface Settings {
+  autoCheckUpdates:boolean;
+  updateLastChecked:number;
+  gpuAcceleration: 'off'|'on';
+  rememberPhotoEdits: boolean;
   language: LanguageSetting;
   interfaceScale: InterfaceScale;
   previewLongEdge: number;
   previewGamut: PreviewGamut;
   rawDecoder: RawDecoder;
+  sceneAdaptationPolicy: SceneAdaptationMode;
   sideUnit: SideUnit;
   decoupleEffects: boolean;
   recalculateEffectsAfterCrop: boolean;
   diBlueCompensation: boolean;
-  parametersTab: 'preDev' | 'postDev';
+  parametersTab: 'raw' | 'preDev' | 'postDev';
+  resourceTab: 'materials' | 'looks' | 'history';
+  importRawOnly: boolean;
   leftCollapsed: boolean;
   rightCollapsed: boolean;
   filmstripCollapsed: boolean;
@@ -40,20 +48,29 @@ export interface Settings {
   rightWidth: number;
   filmEdgeBodySeed: number;
   collapsedSections: Record<string, boolean>;
+  panelOrder: Record<string, string[]>;
+  soloPanels: boolean;
   lastFolder: string | null;
   settingsPage: 'general' | 'rendering' | 'memory' | 'diagnostics' | 'agents';
 }
 
 export const SETTINGS_DEFAULT: Settings = {
+  autoCheckUpdates:true,
+  updateLastChecked:0,
+  gpuAcceleration:'on',
+  rememberPhotoEdits: true,
   language: 'system',
   interfaceScale: 115,
   previewLongEdge: 2560,
   previewGamut: 'srgb',
   rawDecoder: 'auto',
+  sceneAdaptationPolicy: 'fit',
   sideUnit: 'mm',
   decoupleEffects: false,
   ...RENDER_PREFERENCES_DEFAULT,
   parametersTab: 'preDev',
+  resourceTab: 'materials',
+  importRawOnly: false,
   leftCollapsed: false,
   rightCollapsed: false,
   filmstripCollapsed: false,
@@ -61,6 +78,8 @@ export const SETTINGS_DEFAULT: Settings = {
   rightWidth: 288,
   filmEdgeBodySeed: 0,
   collapsedSections: {},
+  panelOrder: {},
+  soloPanels: false,
   lastFolder: null,
   settingsPage: 'general',
 };
@@ -79,10 +98,21 @@ export function loadSettings(storage: Pick<Storage, 'getItem'> | null): Settings
       if (v !== undefined && (typeof v === typeof d || d === null)) out[k] = v;
     }
     const s = out as unknown as Settings;
+    if(!Number.isFinite(s.updateLastChecked)||s.updateLastChecked<0)s.updateLastChecked=0;
+    if(!['off','on'].includes(s.gpuAcceleration))s.gpuAcceleration=SETTINGS_DEFAULT.gpuAcceleration;
+    if (!['raw','preDev','postDev'].includes(s.parametersTab)) s.parametersTab='preDev';
+    if (!['materials', 'looks', 'history'].includes(s.resourceTab)) s.resourceTab = 'materials';
+    const panelOrder: Record<string, string[]> = {};
+    for (const group of ['raw', 'preDev', 'postDev']) {
+      const value = s.panelOrder?.[group];
+      if (Array.isArray(value)) panelOrder[group] = [...new Set(value.filter((id): id is string => typeof id === 'string' && id.length < 80))].slice(0, 32);
+    }
+    s.panelOrder = panelOrder;
     if (!INTERFACE_SCALES.includes(s.interfaceScale)) s.interfaceScale = SETTINGS_DEFAULT.interfaceScale;
     if (!(PREVIEW_EDGES as readonly number[]).includes(s.previewLongEdge)) s.previewLongEdge = SETTINGS_DEFAULT.previewLongEdge;
     if (!(['auto', 'srgb', 'display-p3'] as const).includes(s.previewGamut)) s.previewGamut = SETTINGS_DEFAULT.previewGamut;
     if (!(['auto', 'libraw', 'candidate'] as const).includes(s.rawDecoder)) s.rawDecoder = 'auto';
+    if (!(['fit', 'keep_exposure'] as const).includes(s.sceneAdaptationPolicy)) s.sceneAdaptationPolicy = 'fit';
     s.leftWidth = boundedPanelWidth('leftWidth', s.leftWidth);
     s.rightWidth = boundedPanelWidth('rightWidth', s.rightWidth);
     if (!Number.isInteger(s.filmEdgeBodySeed) || s.filmEdgeBodySeed < 0 || s.filmEdgeBodySeed > 2147483647) s.filmEdgeBodySeed = 0;

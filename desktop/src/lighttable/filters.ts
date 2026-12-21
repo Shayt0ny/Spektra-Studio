@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Camera-preview statistics, not RAW scene measurements or an AI quality score.
 import type { FileEntry } from '../platform';
-export const FACETS = ['color', 'warmth', 'brightness', 'content', 'saturation', 'contrast', 'orientation', 'format', 'pixels', 'quality', 'style', 'film'] as const;
+import { photoDecision, type Decision } from './identity';
+export const FACETS = ['decision', 'rating', 'color', 'warmth', 'brightness', 'content', 'saturation', 'contrast', 'orientation', 'format', 'pixels', 'quality', 'style', 'film'] as const;
 export type Facet = typeof FACETS[number];
 export type FilterValues = Partial<Record<Facet, string>>;
 export interface VisualAnalysis { color: string; warmth: string; brightness: string; saturation: string; contrast: string; orientation: string; quality: string }
-export interface LibraryPhoto { file: FileEntry; analysis?: VisualAnalysis; width?: number; height?: number; tags: string[]; style?: string; film?: string }
+export interface LibraryPhoto { file: FileEntry; analysis?: VisualAnalysis; width?: number; height?: number; tags: string[]; rating?: number; decision?: Decision; style?: string; film?: string; excludedFromView?:boolean }
 const classify = (v: number, low: number, high: number, a: string, b: string, c: string) => v < low ? a : v > high ? c : b;
 export function analyzePreview(rgba: Uint8ClampedArray, width: number, height: number): VisualAnalysis {
   let sum = 0, squared = 0, saturation = 0, warmth = 0, edge = 0, edgeCount = 0;
@@ -33,6 +34,8 @@ export function analyzePreview(rgba: Uint8ClampedArray, width: number, height: n
     quality: classify(edge / Math.max(1, edgeCount), .018, .075, 'low', 'medium', 'high') };
 }
 export function facetValues(photo: LibraryPhoto, facet: Facet): string[] {
+  if (facet === 'decision') return [photoDecision(photo.decision)];
+  if (facet === 'rating') return [String(photo.rating ?? 0)];
   if (facet === 'content') return photo.tags.length ? photo.tags : ['untagged'];
   if (facet === 'format') return [photo.file.name.split('.').at(-1)?.toUpperCase() ?? 'unknown'];
   if (facet === 'pixels') {
@@ -45,13 +48,13 @@ export function facetValues(photo: LibraryPhoto, facet: Facet): string[] {
 }
 export function filterPhotos(photos: LibraryPhoto[], filters: FilterValues, search: string, except?: Facet) {
   const words = search.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-  return photos.filter((p) => words.every((word) => `${p.file.name} ${p.tags.join(' ')}`.toLocaleLowerCase().includes(word)) &&
+  return photos.filter((p) => p.excludedFromView!==true&&words.every((word) => `${p.file.name} ${p.tags.join(' ')}`.toLocaleLowerCase().includes(word)) &&
     FACETS.every((facet) => facet === except || !filters[facet] || facetValues(p, facet).includes(filters[facet]!)));
 }
 export function facetCounts(photos: LibraryPhoto[], filters: FilterValues, search: string) {
   return Object.fromEntries(FACETS.map((facet) => {
     const counts: Record<string, number> = {};
-    for (const p of photos) for (const value of facetValues(p, facet)) counts[value] ??= 0;
+    for (const p of photos) if(p.excludedFromView!==true)for (const value of facetValues(p, facet)) counts[value] ??= 0;
     for (const p of filterPhotos(photos, filters, search, facet)) for (const value of facetValues(p, facet)) counts[value] = (counts[value] ?? 0) + 1;
     return [facet, counts];
   })) as Record<Facet, Record<string, number>>;

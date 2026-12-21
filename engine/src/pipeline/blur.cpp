@@ -41,19 +41,18 @@ bool Blur::fir(Image img, const double sigmas[3], double truncate, const bool ac
     const size_t R = std::max(radii[0], std::max(radii[1], radii[2]));
     if (R == 0 && active[0] && active[1] && active[2] && !acc) { out = img; return true; }
 
-    std::vector<float> table(3 * (2 * R + 1), 0.0f);
+    std::vector<double> table(3 * (2 * R + 1), 0.0);
     for (int c = 0; c < 3; ++c) {
         const size_t r = radii[c];
         for (size_t i = 0; i < kernels[c].size(); ++i)
-            table[size_t(c) * (2 * R + 1) + (R - r + i)] = float(kernels[c][i]);
+            table[size_t(c) * (2 * R + 1) + (R - r + i)] = kernels[c][i];
     }
-    gpu::BufferRef w = gpu_->upload(table.data(), table.size() * sizeof(float), error);
+    gpu::BufferRef w = gpu_->upload_f32(table.data(), table.size(), error);
     if (!w) return false;
 
     double wt[3];
     broadcast3(weight, wt, 1.0);
-    const float wtf[3] = {float(wt[0]), float(wt[1]), float(wt[2])};
-    gpu::BufferRef wt_buf = gpu_->upload(wtf, sizeof wtf, error);
+    gpu::BufferRef wt_buf = gpu_->upload_f32(wt, 3, error);
     if (!wt_buf) return false;
 
     // The reference runs vertical then horizontal, and the fused multiply-add
@@ -84,7 +83,7 @@ bool Blur::fir(Image img, const double sigmas[3], double truncate, const bool ac
 
 bool Blur::iir(const Image& img, const double sigmas[3], const bool active[3],
                Image& out, std::string& error, const Image* acc, const double* weight) {
-    float coef[24] = {};
+    double coef[24] = {};
     uint32_t act[3] = {0, 0, 0};
     bool any = false;
     for (int c = 0; c < 3; ++c) {
@@ -93,21 +92,21 @@ bool Blur::iir(const Image& img, const double sigmas[3], const bool active[3],
         yvv_coeffs(sigmas[c], b);
         for (int j = 0; j < 4; ++j) {
             const auto hl = split(b[j]);
-            coef[8 * c + 2 * j] = hl.first;
-            coef[8 * c + 2 * j + 1] = hl.second;
+            const bool fp64=std::string(gpu_->working_precision())=="float64";
+            coef[8 * c + 2 * j] = fp64?b[j]:double(hl.first);
+            coef[8 * c + 2 * j + 1] = fp64?0.:double(hl.second);
         }
         act[c] = 1;
         any = true;
     }
     if (!any && !acc) { out = img; return true; }
 
-    gpu::BufferRef coef_buf = gpu_->upload(coef, sizeof coef, error);
+    gpu::BufferRef coef_buf = gpu_->upload_f32(coef, 24, error);
     gpu::BufferRef act_buf = gpu_->upload_u32(act, 3, error);
     if (!coef_buf || !act_buf) return false;
     double wt[3];
     broadcast3(weight, wt, 1.0);
-    const float wtf[3] = {float(wt[0]), float(wt[1]), float(wt[2])};
-    gpu::BufferRef wt_buf = gpu_->upload(wtf, sizeof wtf, error);
+    gpu::BufferRef wt_buf = gpu_->upload_f32(wt, 3, error);
     if (!wt_buf) return false;
 
     // **Two launches and one plane.** The vertical pass runs first, in place
@@ -210,7 +209,8 @@ bool Blur::gaussian_consume(Image img, const double sigma[3], Image& out, std::s
 }
 
 bool Blur::gaussian(const Image& img, const double sigma[3], Image& out, std::string& error,
-                    double truncate, const Image* acc, const double* weight) {
+                    double truncate, const Image* acc, const double* weight, const Mix* mix) {
+    if (mix) { Image blurred; return gaussian(img,sigma,blurred,error,truncate,acc,weight,nullptr) && lincomb(*mix->x,blurred,mix->a,mix->b,out,error); }
     bool use_fir[3], use_iir[3];
     bool any_fir = false, any_iir = false;
     for (int c = 0; c < 3; ++c) {
@@ -261,7 +261,8 @@ void Blur::exponential_components(const double decay[3], const double weight[3],
 }
 
 bool Blur::mixture(const Image& img, const std::vector<Component>& components, Image& out,
-                   std::string& error, double truncate) {
+                   std::string& error, double truncate, const Mix* mix) {
+    if (mix) { Image blurred; return mixture(img,components,blurred,error,truncate,nullptr) && lincomb(*mix->x,blurred,mix->a,mix->b,out,error); }
     bool have_acc = false;
     Image acc;
     for (const Component& comp : components) {
@@ -298,10 +299,8 @@ bool Blur::mixture(const Image& img, const std::vector<Component>& components, I
 
 bool Blur::lincomb(const Image& x, const Image& y, const double a[3], const double b[3],
                    Image& out, std::string& error) {
-    const float af[3] = {float(a[0]), float(a[1]), float(a[2])};
-    const float bf[3] = {float(b[0]), float(b[1]), float(b[2])};
-    gpu::BufferRef ab = gpu_->upload(af, sizeof af, error);
-    gpu::BufferRef bb = gpu_->upload(bf, sizeof bf, error);
+    gpu::BufferRef ab = gpu_->upload_f32(a, 3, error);
+    gpu::BufferRef bb = gpu_->upload_f32(b, 3, error);
     if (!ab || !bb) return false;
     if (!alloc_like(x, out, error)) return false;
     const uint32_t n[1] = {uint32_t(x.elements())};
@@ -312,10 +311,8 @@ bool Blur::lincomb(const Image& x, const Image& y, const double a[3], const doub
 }
 
 bool Blur::affine(const Image& x, const double s[3], const double t[3], Image& out, std::string& error) {
-    const float sf[3] = {float(s[0]), float(s[1]), float(s[2])};
-    const float tf[3] = {float(t[0]), float(t[1]), float(t[2])};
-    gpu::BufferRef sb = gpu_->upload(sf, sizeof sf, error);
-    gpu::BufferRef tb = gpu_->upload(tf, sizeof tf, error);
+    gpu::BufferRef sb = gpu_->upload_f32(s, 3, error);
+    gpu::BufferRef tb = gpu_->upload_f32(t, 3, error);
     if (!sb || !tb) return false;
     if (!alloc_like(x, out, error)) return false;
     const uint32_t n[1] = {uint32_t(x.elements())};

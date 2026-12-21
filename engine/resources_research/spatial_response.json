@@ -1,0 +1,225 @@
+{
+  "status": "offline chart-reading research; not a measured material calibration",
+  "date": "2026-11-03",
+  "readings_precision": "Coarse raster chart readings, rounded to about 0.01-0.03 response; parameter digits are for reproducibility, not added measurement precision.",
+  "normalization": "Published response 100 percent = M=1. Do not divide by first plotted sample: first DX sample is already enhanced. Unit DC M(0)=1 is a PSF constraint, not an added measured node.",
+  "model": "M(f)=(1+k)*(a*exp(-2*pi^2*sigma1_mm^2*f^2)+(1-a)*exp(-2*pi^2*sigma2_mm^2*f^2))-k*exp(-2*pi^2*tau_mm^2*f^2)",
+  "psf_warning": "Signed PSF, not a nonnegative diffusion PSF. It can overshoot edges; keep independent from coupler adjacency and scanner USM. No tail outside chart frequency band is claimed measured.",
+  "fitting_method": "SciPy 1.18.1 least_squares, unweighted response residual at the listed nodes; no invented low/high-frequency data points.",
+  "profiles": {
+    "research_double_x_5222": {
+      "source_url": "https://www.kodak.com/content/products-brochures/Film/DOUBLEX-Technical-Data-EN.pdf",
+      "source_pdf_sha256": "5ac74c3084d36170b0eaaa85606df3c7a866406155fbc0c43dd5b3c7b2e0e839",
+      "page_1_based": 2,
+      "conditions": "H-1-5222 March 2022; tungsten, D-96 21 C, recommended control gamma; diffuse visual densitometry.",
+      "frequency_unit": "cycles/mm at film plane; equivalent to lp/mm for the sinusoidal chart",
+      "valid_read_frequency_band": [
+        2.5,
+        100
+      ],
+      "chart_nodes": [
+        [
+          2.5,
+          1.13
+        ],
+        [
+          3,
+          1.19
+        ],
+        [
+          4,
+          1.23
+        ],
+        [
+          5,
+          1.23
+        ],
+        [
+          7,
+          1.19
+        ],
+        [
+          10,
+          1.14
+        ],
+        [
+          15,
+          1.05
+        ],
+        [
+          20,
+          0.94
+        ],
+        [
+          30,
+          0.72
+        ],
+        [
+          40,
+          0.54
+        ],
+        [
+          50,
+          0.41
+        ],
+        [
+          70,
+          0.25
+        ],
+        [
+          100,
+          0.15
+        ]
+      ],
+      "preferred_three_gaussian": {
+        "weights": [
+          0.48936359849355143,
+          0.7493236785292567,
+          -0.23868727702280815
+        ],
+        "sigma_mm": [
+          0.0025190633145424383,
+          0.007468258498022343,
+          0.09328535988597597
+        ],
+        "k": 0.23868727702280815,
+        "a": 0.3950662992759073,
+        "max_abs_response_residual": 0.021587237342991505,
+        "rms_response_residual": 0.013258732081893381,
+        "fitted_node_response": [
+          1.1515872373429914,
+          1.1798820547171638,
+          1.2093400578954916,
+          1.2135572379917319,
+          1.1962876538769411,
+          1.1544779364604036,
+          1.0606736117139466,
+          0.9478568713727505,
+          0.7153849392596457,
+          0.5292122726262893,
+          0.4055833517731403,
+          0.26829870426074165,
+          0.13985517011197537
+        ]
+      },
+      "two_gaussian_alternative": {
+        "k": 0.19246311204351027,
+        "sigma_mm": 0.004774861846762321,
+        "tau_mm": 0.11693949684637372,
+        "max_abs_response_residual": 0.13675826293496962,
+        "rms_response_residual": 0.06260158260116039
+      },
+      "limitations": [
+        "No automatic normalization of first nonzero-frequency node.",
+        "No manufacturer calibration of the coarse readings or the fit.",
+        "No measured response outside the listed frequency band; analytic extrapolation is model-only.",
+        "Changing grain, color, H-D curves, or applying the T-600 paper MTF would not be justified by this fit."
+      ]
+    },
+    "research_fujifilm_velvia_50": {
+      "source_url": "https://asset.fujifilm.com/www/us/files/2020-03/742f83fe2440fce58fbcc08f7370a7e6/AF3-0221E2Velvia50PIB.pdf",
+      "source_pdf_sha256": "bebfb4305fd3edc5e3505a9a0f4a0a1078da1db7672aacb4aa1bac1de3d64cfd",
+      "page_1_based": 8,
+      "conditions": "AF3-0221E2 March 2007; daylight exposure, E-6/CR-56; graph response in percent.",
+      "frequency_unit": "cycles/mm at film plane; equivalent to lp/mm for the sinusoidal chart",
+      "valid_read_frequency_band": [
+        1,
+        60
+      ],
+      "chart_nodes": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1.05
+        ],
+        [
+          3,
+          1.1
+        ],
+        [
+          5,
+          1.18
+        ],
+        [
+          7,
+          1.21
+        ],
+        [
+          10,
+          1.23
+        ],
+        [
+          15,
+          1.17
+        ],
+        [
+          20,
+          1.06
+        ],
+        [
+          30,
+          0.81
+        ],
+        [
+          40,
+          0.6
+        ],
+        [
+          50,
+          0.46
+        ],
+        [
+          60,
+          0.35
+        ]
+      ],
+      "preferred_three_gaussian": {
+        "weights": [
+          0.36300065018887584,
+          0.950915166674629,
+          -0.31391581686350506
+        ],
+        "sigma_mm": [
+          0.001712963600301668,
+          0.0062666884457001975,
+          0.04418001833813498
+        ],
+        "k": 0.31391581686350506,
+        "a": 0.27627390242961497,
+        "max_abs_response_residual": 0.01992095892748691,
+        "rms_response_residual": 0.010276308540846197,
+        "fitted_node_response": [
+          1.0111067835836836,
+          1.0418071241607332,
+          1.0851839975631612,
+          1.1753288153433519,
+          1.2299209589274869,
+          1.2342293917034775,
+          1.156964839023353,
+          1.0520812415939198,
+          0.8178762336022681,
+          0.6059704593349131,
+          0.450995342736212,
+          0.3530483845400483
+        ]
+      },
+      "two_gaussian_alternative": {
+        "k": 0.2554848031763505,
+        "sigma_mm": 0.004579381249690415,
+        "tau_mm": 0.05345847990938091,
+        "max_abs_response_residual": 0.06710588890119767,
+        "rms_response_residual": 0.031052746215313235
+      },
+      "limitations": [
+        "No automatic normalization of first nonzero-frequency node.",
+        "No manufacturer calibration of the coarse readings or the fit.",
+        "No measured response outside the listed frequency band; analytic extrapolation is model-only.",
+        "Changing grain, color, H-D curves, or applying the T-600 paper MTF would not be justified by this fit."
+      ]
+    }
+  },
+  "license": "CC0-1.0 for new chart readings and fits; manufacturer PDFs retain their copyrights"
+}

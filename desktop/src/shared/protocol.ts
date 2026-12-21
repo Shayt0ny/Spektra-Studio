@@ -50,6 +50,18 @@ export interface EventHeader {
 export type PixelFormat = 'rgba8' | 'rgba16';
 export type DisplaySpace = 'srgb' | 'display-p3';
 
+/** Read-only camera JPEG brightness measurement relative to the current RAW
+ * decode. It excludes both meter gain and film compensation. */
+export interface CameraExposureReferenceResult {
+  available: boolean;
+  ev?: number;
+  source: 'embedded-jpeg' | 'none';
+  source_key: string;
+  reason?: string;
+  sample_count?: number;
+  spread_ev?: number;
+}
+
 export interface ImageInfo {
   width: number;
   height: number;
@@ -75,12 +87,16 @@ export interface Capabilities {
     gpu_available?: boolean;
     render_core?: string;
     unsupported_features?: string[];
+    experimental_features?: string[];
+    /** Both print density-curve controls are accepted by the native schema. */
+    paper_development?: boolean;
     [k: string]: unknown;
   };
   [k: string]: unknown;
 }
 
 export interface HelloResult {
+  acceleration?: {mode:'off'|'on';processing_device:'cpu'|'gpu'|null;reason:string;cpu_export:boolean};
   protocol: number;
   host_version: string;
   build_info: string;
@@ -102,6 +118,7 @@ export interface HelloResult {
   methods?: string[];
   /** Actual host output transforms and ICCs, in recipe wire names. */
   export_spaces?: string[];
+  export_formats?: string[];
   /** Processed display pixel transports, independent of output/file encodings. */
   view_formats?: PixelFormat[];
   /** Decoded original transports; absent means RGBA8-only legacy source preview. */
@@ -109,6 +126,8 @@ export interface HelloResult {
   /** Optional processed-view modes; absent means legacy film-only rendering. */
   view_options?: string[];
   raw_decoders?: ('auto' | 'libraw' | 'candidate')[];
+  /** Optional bounded RAW-tone feedback; full output promotes the native source. */
+  raw_tone_preview?: boolean;
   /** Optional RAW preview modes; embedded-only never falls back to RAW decode. */
   thumbnail_options?: string[];
   tiff_options?: string[];
@@ -173,12 +192,15 @@ export interface OpenResult {
   session: string;
   width: number;
   height: number;
+  temporary_preview?: boolean;
+  preview_width?: number;
+  preview_height?: number;
   /** `raw` | `tiff` | `jpeg` | `png` | `heic` | `exr`. */
   kind?: string;
   metadata: FileMetadata;
   params: WireParams;
   pair_info?: PairInfo;
-  timings_ms?: { decode?: number; open?: number; raw?: RawTimings };
+  timings_ms?: { decode?: number; open?: number; raw?: RawTimings; raw_cache_hit?: boolean; base_decode_count?: number };
 }
 
 export interface RawTimings {
@@ -198,6 +220,7 @@ export interface RenderViewResult {
 /** File-resolution processing and selected-depth quantisation precede the
  * GPU proof downsample. The payload contains only display-ready RGBA8. */
 export interface RenderProofResult {
+  render_fallback?: {from:'gpu';to:'cpu';reason:string};
   encoding?: 'cineon';
   image: ImageInfo;
   generation: number;
@@ -211,6 +234,7 @@ export interface RenderProofResult {
 
 /** export_frame always returns metadata, never a pixel payload. */
 export interface ExportFrameResult {
+  render_fallback?: {from:'gpu';to:'cpu';reason:string};
   path: string; width: number; height: number; bytes: number; color_space: string;
   print_cached: boolean;
   timings_ms: { print: number; post: number; readback: number; encode_write: number; total: number;
@@ -229,7 +253,7 @@ export interface RenderResult {
 export interface ExportImageParams {
   session: string;
   path: string;
-  format: 'tiff16' | 'tiff8' | 'jpeg' | 'png';
+  format: 'tiff16' | 'tiff8' | 'jpeg' | 'png' | 'png16' | 'webp-lossless';
   quality?: number;
   color_space?: 'sRGB' | 'display-p3' | 'prophoto' | 'adobe-rgb' | 'rec2020';
   long_edge?: number;
@@ -253,6 +277,7 @@ export interface HostReply<T = Record<string, unknown>> {
 
 /** The host's lifecycle as the main process reports it to the renderer. */
 export type HostState =
+  | { phase: 'choosing'; preferred: 'on' | 'off' }
   | { phase: 'starting' }
   | { phase: 'ready'; hello: HelloResult }
   | { phase: 'restarting'; reason: string; attempt: number }

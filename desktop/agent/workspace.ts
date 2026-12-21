@@ -15,6 +15,7 @@ import { decodeWire, isRawPath, WB_KELVIN } from '../src/shared/whiteBalance';
 import { decodePair, isPairPath, pairFitRegion, type HalfFramePair } from '../src/shared/pair';
 import { latitudeRequest, applyLatitudeFit, type LatitudeReply } from '../src/shared/latitude';
 import { captureExportFrames, exportFrame, type FrameToExport } from '../src/export/exporter';
+import { renderSeed } from '../src/host/renderSeed';
 import { decodeRecipes, type ExportRecipe } from '../src/export/recipes';
 import type { HelloResult, OpenResult, ProbeResult } from '../src/shared/protocol';
 import { RENDER_PREFERENCES_DEFAULT, renderPreferences, type RenderPreferences } from '../src/shared/renderPreferences';
@@ -29,7 +30,7 @@ export class Workspace {
   async status(){return this.files.call<Record<string,unknown>>('status')}
   async start(){
     if(!this.catalog){const file=process.env.SPEKTRALAB_AGENT_CATALOG??join(here,'StockCatalog.json');this.catalog=new StockCatalog(JSON.parse(await readFile(file,'utf8')).stocks)}
-    if(!this.engine){this.engine=new NativeHost();setHost(this.engine);this.hello=await this.engine.result<HelloResult>('hello');this.gate=featureGate(this.hello.capabilities?.backend?.unsupported_features,this.rendering.diBlueCompensation,this.hello.view_options?.includes('no_film'))}
+    if(!this.engine){this.engine=new NativeHost();setHost(this.engine);this.hello=await this.engine.result<HelloResult>('hello');this.gate=featureGate(this.hello.capabilities?.backend?.unsupported_features,this.rendering.diBlueCompensation,this.hello.view_options?.includes('no_film'),this.hello.capabilities?.backend?.experimental_features,this.hello.capabilities?.backend?.paper_development===true,this.hello.capabilities?.backend?.upstream_20261122===true)}
   }
   async load(path:string){
     await this.start();path=absolute(path);
@@ -59,7 +60,7 @@ export class Workspace {
     else if(key!==this.decodeKey)this.opened=await this.engine!.result<OpenResult>('redecode',{session:this.sid,decode:decode??undefined});
     this.decodeKey=key;this.frame.session=this.sid;
     // DI prepares the film negative even when ordinary output bypasses it.
-    await this.engine!.result('render_view',{session:this.sid,params,adjustments:this.frame.adjustments,...(noFilm?{no_film:true}:{}),
+    await this.engine!.result('render_view',{session:this.sid,stochastic_seed:renderSeed(this.path),params,adjustments:this.frame.adjustments,...(noFilm?{no_film:true}:{}),
       geometry:filmOnly?this.frame.filmGeometry:this.frame.geometry,
       source_geometry:filmOnly?this.frame.filmSourceGeometry:this.frame.sourceGeometry,tier:'preview',display:'srgb',long_edge:64,generation:1});
   }
@@ -88,7 +89,7 @@ export class Workspace {
     await this.develop();const temporary=output?undefined:await mkdtemp(join(tmpdir(),'spektralab-agent-'));
     const path=output?absolute(output):join(temporary!,'preview.jpg');
     if(resolve(path).toLowerCase()===resolve(this.path).toLowerCase())throw new Refused('The source photograph cannot be overwritten.');
-    await this.engine!.result('export_frame',{session:this.sid,source_path:this.path,pair:this.frame.pair,params:fullDelta(this.frame.params,this.gate,this.catalog!),
+    await this.engine!.result('export_frame',{session:this.sid,source_path:this.path,stochastic_seed:renderSeed(this.path),pair:this.frame.pair,params:fullDelta(this.frame.params,this.gate,this.catalog!),
       adjustments:this.frame.adjustments,...(this.frame.noFilm?{no_film:true}:{}),geometry:this.frame.geometry,source_geometry:this.frame.sourceGeometry,
       path,format:'jpeg',quality:92,color_space:'srgb',long_edge:longEdge,overwrite:false});
     return {body:{preview:path},preview:path,temporary};
@@ -98,7 +99,7 @@ export class Workspace {
     try{
       this.rendering=renderPreferences(await this.files.call('rendering'));
       await this.start();
-      this.gate=featureGate(this.hello.capabilities?.backend?.unsupported_features,this.rendering.diBlueCompensation,this.hello.view_options?.includes('no_film'));
+      this.gate=featureGate(this.hello.capabilities?.backend?.unsupported_features,this.rendering.diBlueCompensation,this.hello.view_options?.includes('no_film'),this.hello.capabilities?.backend?.experimental_features,this.hello.capabilities?.backend?.paper_development===true,this.hello.capabilities?.backend?.upstream_20261122===true);
       if(name==='get_schema')return{body:{version:1,sections:['params','adjustments','geometry','decode'],fields:fields(this.catalog!)}};
       if(name==='list_stocks')return{body:{films:this.catalog!.films,papers:this.catalog!.papers}};
       if(name==='list_recipes')return{body:{recipes:decodeRecipes(await this.files.call('recipes'))}};

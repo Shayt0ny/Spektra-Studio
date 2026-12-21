@@ -5,7 +5,7 @@ import type { FileEntry } from '../platform';
 import { tz } from '../i18n';
 import type { ReviewImage } from './images';
 import { useImage, type Images } from './preview';
-import { filmAngle, filmBounds, type DeskState, type FilmPiece } from './desk';
+import { filmAngle, filmBounds, reviewBrightness, type DeskState, type FilmPiece } from './desk';
 import { lensBands, lensDiameter } from './lens';
 import { reviewKey } from './review';
 
@@ -32,25 +32,27 @@ export function FilmLoupe({ file, pointer, area, images, developed, state, order
     ctx.scale(magnification * dpr, magnification * dpr);
     ctx.translate(state.view.x, state.view.y); ctx.scale(state.view.scale, state.view.scale);
     const center = { x: (pointer.x - state.view.x) / state.view.scale, y: (pointer.y - state.view.y) / state.view.scale };
-    const reach = (side / 2 + pad) / (magnification * state.view.scale), brightness = state.lamp ? state.brightness : .12;
+    const reach = (side / 2 + pad) / (magnification * state.view.scale);
     for (const piece of ordered) {
       const b = filmBounds(piece);
       if (b.x > center.x + reach || b.x + b.width < center.x - reach || b.y > center.y + reach || b.y + b.height < center.y - reach) continue;
       const width = piece.width + 24, height = piece.width / piece.aspect + 48;
+      const image = file && piece.key === reviewKey(file) && result?.image ? result.image : textures.get(piece.key);
+      const paper = image?.medium === 'instant', brightness = reviewBrightness(state, paper);
       ctx.save(); ctx.translate(piece.x + width / 2, piece.y + height / 2); ctx.rotate(filmAngle(piece) * Math.PI / 180);
+      if (!paper) {
       ctx.fillStyle = '#1c1a16'; ctx.fillRect(-width / 2, -height / 2, width, height);
       ctx.fillStyle = state.lamp ? '#dce0d6' : '#454b44';
       for (let x = -width / 2 + 8; x < width / 2 - 8; x += 21) {
         ctx.fillRect(x, -height / 2 + 4, Math.min(9, width / 2 - 8 - x), 7);
         ctx.fillRect(x, height / 2 - 11, Math.min(9, width / 2 - 8 - x), 7);
       }
-      const image = file && piece.key === reviewKey(file) && result?.image ? result.image : textures.get(piece.key);
+      }
       if (image) {
         ctx.filter = brightness === 1 ? 'none' : `brightness(${brightness})`;
         ctx.drawImage(image.bitmap, -piece.width / 2, -(height - 48) / 2, piece.width, height - 48); ctx.filter = 'none';
       } else { ctx.fillStyle = '#121212'; ctx.fillRect(-piece.width / 2, -(height - 48) / 2, piece.width, height - 48); }
-      ctx.fillStyle = '#c8a765'; ctx.font = '8px monospace';
-      ctx.fillText('SPEKTRA', -width / 2 + 13, -height / 2 + 21); ctx.restore();
+      if (!paper) {ctx.fillStyle = '#c8a765'; ctx.font = '8px monospace';ctx.fillText('SPEKTRA', -width / 2 + 13, -height / 2 + 21);} ctx.restore();
     }
     target.resetTransform(); target.clearRect(0, 0, output, output);
     const radius = output / 2;

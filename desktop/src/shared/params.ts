@@ -11,8 +11,14 @@
 // The JSON keys of `FilmParams` are the Swift `Codable` keys, so a sidecar
 // written by the macOS app opens here and the other way round.
 
+import {decodeWatermarks,type Watermark} from './watermarks';
+import { decodeExtensions,extensionWire,type PhysicalExtensions } from './upstreamFeatures';
+import {decodeLocalMasks,type LocalMask} from './localMasks';
+import {curveTables,curvesIdentity,decodeAdjustments,type CurveSet} from './adjustments';
 import type { StockCatalog } from './stocks.ts';
+import { isRetiredResearchPaper } from './retiredMaterials';
 import { dateCamera, dateEffective, datePrints, dateScale, edgeEffective, filmFormatForWire } from './filmEdge.ts';
+import { normalizePaperGrade,paperGradePack,SILVER_PAPER } from './paperGrades';
 
 export type ParamLayer = 'shoot' | 'print';
 export type WireValue = number | boolean | string;
@@ -38,6 +44,7 @@ export const FILM_FRAMES_CINE: FilmFrame[] = [
   { id: '16mm', short: 7.49, long: 10.26, isCine: true },
   { id: 'Super 16', short: 7.41, long: 12.52, isCine: true },
   { id: 'Super 35', short: 14.0, long: 24.89, isCine: true },
+  {id:'70mm 15-perf',short:52.63,long:70.41,isCine:true},
   { id: '65mm', short: 23.01, long: 52.63, isCine: true },
 ];
 export const FILM_FRAME_CUSTOM: FilmFrame = { id: 'Custom', short: 24, long: 36, isCine: false };
@@ -62,12 +69,12 @@ export const SIDE_UNIT_DECIMALS: Record<SideUnit, number> = { mm: 1, cm: 2, inch
  */
 export function filmFormatMM(side: FilmSide, sideLengthMM: number, aspect: number, cropScale = 1): number {
   const long = side === 'long' ? sideLengthMM : sideLengthMM * Math.max(aspect, 1);
-  return clamp(long * Math.max(cropScale, 1), 4, 200);
+  return clamp(long * Math.max(cropScale, 1), 3, 300);
 }
 
 // ----------------------------------------------------------- exposure method
 
-export const EXPOSURE_METHODS = ['balanced', 'center', 'protect_highlights', 'protect_shadows', 'center_weighted'] as const;
+export const EXPOSURE_METHODS = ['balanced', 'center', 'protect_highlights', 'protect_shadows', 'center_weighted', 'average', 'median'] as const;
 export type ExposureMethod = (typeof EXPOSURE_METHODS)[number];
 /** The AE Method pill: `custom` is the meter switched off, not a fifth meter. */
 export type AEMethod = 'custom' | ExposureMethod | 'legacy';
@@ -137,6 +144,7 @@ export const SCENE_LATITUDE_DEFAULT: SceneLatitudeSettings = {
 
 export interface EffectStrengths {
   grain: number;
+  grainModel: 'standard';
   grainLayered: boolean;
   halation: number;
   antihalationRemoved: boolean;
@@ -151,6 +159,7 @@ export interface EffectStrengths {
 }
 export const EFFECTS_DEFAULT: EffectStrengths = {
   grain: 1,
+  grainModel: 'standard',
   grainLayered: true,
   halation: 1,
   antihalationRemoved: false,
@@ -174,6 +183,7 @@ export const EFFECT_RANGES = {
 } as const satisfies Record<string, readonly [number, number]>;
 
 export const FILM_EDGE_FORMATS = [
+  '135_sprocket','8_super','16_super','35_4perf','65_5perf','65_15perf',
   '135',
   '135_half',
   '135_xpan',
@@ -189,6 +199,7 @@ export type FilmEdgeFormat = (typeof FILM_EDGE_FORMATS)[number];
 
 export interface FilmEdgeSettings {
   active: boolean;
+  followCrop: boolean;
   format: string;
   view: string;
   gate: string;
@@ -206,6 +217,7 @@ export interface FilmEdgeSettings {
 }
 export const FILM_EDGE_DEFAULT: FilmEdgeSettings = {
   active: false,
+  followCrop: true,
   format: '135',
   view: 'strip',
   gate: 'auto',
@@ -237,6 +249,8 @@ export interface DateBackSettings {
   withData: boolean;
   dataText: string;
   customText?: string | null;
+  customDateTime?: string | null;
+  content?: string;
   camera?: string | null;
   framing: string;
   frameScale: number;
@@ -256,6 +270,8 @@ export const DATE_BACK_DEFAULT: DateBackSettings = {
   withData: false,
   dataText: '',
   customText: null,
+  customDateTime: null,
+  content: 'date',
   camera: '135',
   framing: '',
   frameScale: 1,
@@ -264,9 +280,14 @@ export const DATE_BACK_DEFAULT: DateBackSettings = {
 // ------------------------------------------------------------- FilmParams
 
 export interface FilmParams {
+  extensions?:PhysicalExtensions;
+  sceneMasks?:LocalMask[];
+  sceneWatermarks?:Watermark[];
+  sceneCurves?:CurveSet;
   filmStock: string;
   printStock: string;
   exposureCompensationEV: number;
+  exposureBaselineEV: number;
   /** `null` = a legacy sidecar: send no method, the engine keeps its own. */
   autoExposureMethod: string | null;
   autoExposure: boolean;
@@ -275,17 +296,30 @@ export interface FilmParams {
   filmSide: FilmSide;
   sideLengthMM: number;
   grainActive: boolean;
+  cameraLensBlurUm: number;
+  diffusionActive: boolean;
+  diffusionStrength: number;
+  grainBlur: number;
+  enlargerLensBlur: number;
+  scannerUnsharpRadius: number;
+  scannerUnsharpAmount: number;
   densityCurveGamma: number;
   scannerWhiteCorrection: boolean;
   scannerBlackCorrection: boolean;
   scannerLensBlur: number;
   halationActive: boolean;
   printBrightnessStops: number;
+  paperGrade: number;
+  printContrast: number;
+  developerExhaustion: number;
   yFilterShift: number;
   mFilterShift: number;
   glareActive: boolean;
   scanFilm: boolean;
   digitalIntermediate: boolean;
+  divereInversion: boolean;
+  filmInputIlluminant: 'balanced' | 'T' | 'D65';
+  divereDensityGamma: number;
   extendedDynamicRange: boolean;
   preflashExposure: number;
   contrastMask: ContrastMaskSettings;
@@ -303,6 +337,7 @@ export const FILM_PARAMS_DEFAULT: FilmParams = {
   filmStock: 'kodak_portra_400',
   printStock: 'kodak_supra_endura',
   exposureCompensationEV: 0,
+  exposureBaselineEV: 0,
   autoExposureMethod: 'balanced',
   autoExposure: true,
   filmFormatMM: 36,
@@ -310,17 +345,30 @@ export const FILM_PARAMS_DEFAULT: FilmParams = {
   filmSide: 'short',
   sideLengthMM: 24,
   grainActive: true,
+  cameraLensBlurUm: 0,
+  diffusionActive: false,
+  diffusionStrength: .25,
+  grainBlur: 0.65,
+  enlargerLensBlur: 0,
+  scannerUnsharpRadius: 0.7,
+  scannerUnsharpAmount: 0.7,
   densityCurveGamma: 1,
   scannerWhiteCorrection: false,
   scannerBlackCorrection: false,
   scannerLensBlur: 0,
   halationActive: true,
   printBrightnessStops: 0,
+  paperGrade: 2,
+  printContrast: 1,
+  developerExhaustion: 0,
   yFilterShift: 0,
   mFilterShift: 0,
   glareActive: true,
   scanFilm: false,
   digitalIntermediate: false,
+  divereInversion: false,
+  filmInputIlluminant: 'balanced',
+  divereDensityGamma: 1 / 0.6,
   extendedDynamicRange: false,
   preflashExposure: 0,
   contrastMask: CONTRAST_MASK_DEFAULT,
@@ -376,24 +424,47 @@ function decodeShape<T extends object>(raw: unknown, d: T): T {
 export function decodeFilmParams(raw: unknown): FilmParams {
   const o = obj(raw);
   const base = decodeShape(o, FILM_PARAMS_DEFAULT);
+  if (isRetiredResearchPaper(base.printStock)) base.printStock = 'ilford_multigrade_iv_rc';
+  // New spatial controls accept only finite values from imported recipes.
+  for (const [key, lo, hi] of [
+    ['exposureBaselineEV', -64, 64], ['cameraLensBlurUm', 0, 200], ['diffusionStrength', 0, 1], ['grainBlur', 0, 10], ['enlargerLensBlur', 0, 20],
+    ['scannerUnsharpRadius', 0, 20], ['scannerUnsharpAmount', 0, 4],
+    ['printContrast', .6, 1.6], ['developerExhaustion', 0, 1],
+  ] as const) base[key] = Number.isFinite(base[key]) ? clamp(base[key], lo, hi) : FILM_PARAMS_DEFAULT[key];
+  base.paperGrade=normalizePaperGrade(base.paperGrade);
   base.autoExposureMethod =
     'autoExposureMethod' in o ? (typeof o.autoExposureMethod === 'string' ? o.autoExposureMethod : null) : null;
   if (!('filmStock' in o)) base.autoExposureMethod = FILM_PARAMS_DEFAULT.autoExposureMethod;
+  if(o.extensions)base.extensions=decodeExtensions(o.extensions);
+  if(o.sceneWatermarks)base.sceneWatermarks=decodeWatermarks(o.sceneWatermarks);
+  if(o.sceneMasks)base.sceneMasks=decodeLocalMasks(o.sceneMasks);
+  if(o.sceneCurves)base.sceneCurves=decodeAdjustments({curves:o.sceneCurves}).curves;
   base.filmSide = base.filmSide === 'long' ? 'long' : 'short';
   base.contrastMask = decodeShape(o.contrastMask, CONTRAST_MASK_DEFAULT);
   base.sceneLatitude = decodeShape(o.sceneLatitude, SCENE_LATITUDE_DEFAULT);
   base.sceneLatitudeOther = decodeShape(o.sceneLatitudeOther, SCENE_LATITUDE_DEFAULT);
   base.effects = decodeShape(o.effects, EFFECTS_DEFAULT);
+  // The physical-coordinate experiment is withdrawn. Old experimental recipes
+  // retain all other settings and use the established, chroma-corrected model.
+  base.effects.grainModel = 'standard';
+  if (!['balanced', 'T', 'D65'].includes(base.filmInputIlluminant)) base.filmInputIlluminant = 'balanced';
+  base.divereDensityGamma = clamp(Number.isFinite(base.divereDensityGamma) ? base.divereDensityGamma : 1 / .6, .5, 3);
   base.filmEdge = decodeShape(o.filmEdge, FILM_EDGE_DEFAULT);
   base.dateBack = decodeShape(o.dateBack, DATE_BACK_DEFAULT);
+  // null means no compatible date-back camera; it is a valid saved value.
+  if (obj(o.dateBack).camera === null) base.dateBack.camera = null;
   if (o.filmEdge && !('seeded' in obj(o.filmEdge))) base.filmEdge.seeded = 'frameSeed' in obj(o.filmEdge);
   return base;
 }
 
 /** Features the host may refuse (`capabilities.backend.unsupported_features`). */
 export interface FeatureGate {
+  upstream?:boolean;
+  divere5219: boolean;
   /** Decoded source through Layer 2, explicitly advertised by the host. */
   noFilm: boolean;
+  /** Both print density-curve controls must be explicitly advertised. */
+  paperDevelopment: boolean;
   digitalIntermediate: boolean;
   sceneLatitude: boolean;
   contrastMask: boolean;
@@ -405,7 +476,9 @@ export interface FeatureGate {
   toneMask: boolean;
 }
 export const ALL_FEATURES: FeatureGate = {
+  divere5219: true,
   noFilm: true,
+  paperDevelopment: true,
   digitalIntermediate: true,
   sceneLatitude: true,
   contrastMask: true,
@@ -415,22 +488,41 @@ export const ALL_FEATURES: FeatureGate = {
   toneMask: false,
 };
 
-export function featureGate(unsupported: readonly string[] | undefined, diBlue = false, noFilm = false): FeatureGate {
+export function featureGate(unsupported: readonly string[] | undefined, diBlue = false, noFilm = false, experiments: readonly string[] = [], paperDevelopment = false, upstream=false): FeatureGate {
   const u = new Set(unsupported ?? []);
   return {
+    upstream,
+    divere5219: experiments.includes('divere_5219'),
     noFilm,
+    paperDevelopment,
     digitalIntermediate: !u.has('digital_intermediate'),
     sceneLatitude: !u.has('scene_latitude_mapping'),
     contrastMask: !u.has('contrast_mask'),
     overscan: !u.has('overscan'),
     dateImprint: !u.has('date_imprint'),
     diBlueCompensation: diBlue,
-    toneMask: false,
+    toneMask: upstream,
   };
 }
 
 export function effectiveEDR(p: FilmParams, catalog?: StockCatalog): boolean {
-  return p.extendedDynamicRange && !p.scanFilm && !p.digitalIntermediate && !catalog?.isMonochrome(p.printStock);
+  return p.extendedDynamicRange && !p.scanFilm && !p.digitalIntermediate && !divereActive(p) && !catalog?.isMonochrome(p.printStock) && !catalog?.isInstant(p.filmStock) && !catalog?.stock(p.printStock)?.research;
+}
+
+export function divereActive(p: FilmParams): boolean {
+  return p.divereInversion && p.filmStock === 'kodak_vision3_500t' && !p.scanFilm && !p.digitalIntermediate && !p.filmEdge.active && !p.dateBack.active;
+}
+
+// These bundled print profiles carry the measured layer model required by
+// density_curves_morph. Unknown future profiles remain neutral until verified.
+const PAPER_DEVELOPMENT_MODELS = new Set([
+  'kodak_portra_endura', 'kodak_supra_endura', 'kodak_ultra_endura', 'kodak_endura_premier',
+  'kodak_ektacolor_edge', 'fujifilm_crystal_archive_typeii', 'kodak_2383', 'kodak_2393',
+  'ilford_multigrade_iv_rc', 'research_fujicolor_maxima',
+]);
+export function paperDevelopmentAvailable(p: FilmParams, catalog?: StockCatalog): boolean {
+  return PAPER_DEVELOPMENT_MODELS.has(p.printStock) && !p.scanFilm && !p.digitalIntermediate && !p.divereInversion
+    && !catalog?.isPositive(p.filmStock) && !catalog?.isInstant(p.filmStock);
 }
 
 /** Repair viewing-stage/paper compatibility at every editor and batch entry.
@@ -438,7 +530,7 @@ export function effectiveEDR(p: FilmParams, catalog?: StockCatalog): boolean {
  * their effective values are derived only when the wire is built. */
 export function normalizeStockPair(p: FilmParams, catalog: StockCatalog): FilmParams {
   const scanFilm = p.scanFilm || catalog.isPositive(p.filmStock);
-  let printStock = p.printStock;
+  let printStock = isRetiredResearchPaper(p.printStock) ? 'ilford_multigrade_iv_rc' : p.printStock;
   if (!catalog.canPrint(p.filmStock, printStock)) {
     const target = catalog.stock(p.filmStock)?.targetPrint;
     const defaultPaper = FILM_PARAMS_DEFAULT.printStock;
@@ -474,23 +566,36 @@ export function digitalIntermediateActive(p: FilmParams, filmIsPositive: boolean
 export function wire(p: FilmParams, gate: FeatureGate = ALL_FEATURES, catalog?: StockCatalog): WireField[] {
   const di = gate.digitalIntermediate && p.digitalIntermediate;
   const placement = p.placementIsRight ? p.sceneLatitudeOther : p.sceneLatitude;
+  const divere = gate.divere5219 && divereActive(p);
+  const silver=p.printStock===SILVER_PAPER&&(!catalog||catalog.isMonochrome(p.filmStock));
+  const grade=paperGradePack(silver&&!p.scanFilm&&!di&&!divere?p.paperGrade:2);
+  const paperDevelopment = p.printEffects && paperDevelopmentAvailable(p, catalog);
   const f: WireField[] = [
     { name: 'film_stock', value: p.filmStock, layer: 'shoot' },
     { name: 'print_stock', value: p.printStock, layer: 'print' },
     { name: 'exposure_compensation_ev', value: p.exposureCompensationEV, layer: 'shoot' },
+    { name: 'exposure_baseline_ev', value: clamp(p.exposureBaselineEV, -64, 64), layer: 'shoot' },
   ];
   if (p.autoExposureMethod != null) f.push({ name: 'auto_exposure_method', value: p.autoExposureMethod, layer: 'shoot' });
   f.push(
     { name: 'auto_exposure', value: p.autoExposure, layer: 'shoot' },
-    { name: 'film_format_mm', value: clamp(filmFormatForWire(p, gate), 4, 200), layer: 'shoot' },
+    { name: 'film_format_mm', value: clamp(filmFormatForWire(p, gate), gate.upstream?3:4, gate.upstream?300:200), layer: 'shoot' },
     { name: 'grain_active', value: p.grainActive, layer: 'shoot' },
+    { name: 'grain_model', value: 'standard', layer: 'shoot' },
+    { name: 'lens_blur_um', value: clamp(p.cameraLensBlurUm ?? 0, 0, 200), layer: 'shoot' },
+    { name: 'diffusion_active', value: !!p.diffusionActive, layer: 'shoot' },
+    { name: 'diffusion_strength', value: clamp(p.diffusionStrength ?? .25, 0, 1), layer: 'shoot' },
+    { name: 'grain_blur', value: clamp(p.grainBlur ?? 0.65, 0, 10), layer: 'shoot' },
+    { name: 'enlarger_lens_blur', value: p.printEffects ? clamp(p.enlargerLensBlur ?? 0, 0, 20) : 0, layer: 'print' },
+    { name: 'scanner_unsharp_radius', value: clamp(p.scannerUnsharpRadius ?? 0.7, 0, 20), layer: 'print' },
+    { name: 'scanner_unsharp_amount', value: clamp(p.scannerUnsharpAmount ?? 0.7, 0, 4), layer: 'print' },
     { name: 'density_curve_gamma', value: clamp(p.densityCurveGamma ?? 1, .2, 4), layer: 'shoot' },
     { name: 'scanner_white_correction', value: !!p.scannerWhiteCorrection && !p.scanFilm && !p.digitalIntermediate && !catalog?.isPositive(p.filmStock), layer: 'print' },
     { name: 'scanner_black_correction', value: !!p.scannerBlackCorrection && !p.scanFilm && !p.digitalIntermediate && !catalog?.isPositive(p.filmStock), layer: 'print' },
     { name: 'scanner_lens_blur', value: p.printEffects ? clamp(p.scannerLensBlur ?? 0, 0, 20) : 0, layer: 'print' },
     { name: 'grain_sublayers_active', value: p.grainActive && p.effects.grainLayered && !catalog?.isMonochrome(p.filmStock), layer: 'shoot' },
     { name: 'halation_active', value: p.halationActive, layer: 'shoot' },
-    { name: 'print_exposure', value: printExposure(p.printBrightnessStops), layer: 'print' },
+    { name: 'print_exposure', value: clamp(printExposure(p.printBrightnessStops)*grade.exposure,.05,20), layer: 'print' },
     { name: 'y_filter_shift', value: clamp(p.yFilterShift, -1, 1), layer: 'print' },
     { name: 'm_filter_shift', value: clamp(p.mFilterShift, -1, 1), layer: 'print' },
     { name: 'filter_shift_scale', value: FILTER_SHIFT_CC, layer: 'print' },
@@ -498,6 +603,10 @@ export function wire(p: FilmParams, gate: FeatureGate = ALL_FEATURES, catalog?: 
     { name: 'scan_film', value: p.scanFilm, layer: 'print' },
     { name: 'extended_dynamic_range', value: effectiveEDR(p, catalog), layer: 'print' },
     { name: 'preflash_exposure', value: p.printEffects ? clamp(p.preflashExposure, 0, 1) : 0, layer: 'print' },
+  );
+  if (gate.paperDevelopment) f.push(
+    { name: 'print_contrast', value: paperDevelopment ? clamp(p.printContrast ?? 1, .6, 1.6) : 1, layer: 'print' },
+    { name: 'developer_exhaustion', value: paperDevelopment ? clamp(p.developerExhaustion ?? 0, 0, 1) : 0, layer: 'print' },
   );
   if (gate.contrastMask) {
     f.push(
@@ -554,14 +663,23 @@ export function wire(p: FilmParams, gate: FeatureGate = ALL_FEATURES, catalog?: 
     // 1.3.4 (API-SPEC §18): sent always; every film with an anti-halation layer ignores it.
     { name: 'halation_headroom_ev', value: clamp(e.highlightHeadroom, r.highlightHeadroom[0], r.highlightHeadroom[1]), layer: 'shoot' },
   );
-  if (catalog?.isMonochrome(p.filmStock) && catalog.isMonochrome(p.printStock)) {
-    // Multigrade IV RC filter 2. There is no silver-paper row in the colour
-    // neutral-filter database; sending no pack would retain the old colour pair.
+  if (silver) {
+    // 相纸级别改滤色和印相曝光，不拿测量曲线当对比度滑块。
     f.push(
       { name: 'c_filter_neutral', value: 0, layer: 'print' },
-      { name: 'm_filter_neutral', value: 0, layer: 'print' },
-      { name: 'y_filter_neutral', value: 68, layer: 'print' },
+      { name: 'm_filter_neutral', value: grade.magenta, layer: 'print' },
+      { name: 'y_filter_neutral', value: grade.yellow, layer: 'print' },
     );
+  }
+  if (catalog?.stock(p.filmStock)?.research || catalog?.stock(p.printStock)?.research) {
+    // A research stock has no calibrated neutral-filter database row. Send an
+    // explicit study pack, so a previous material's pack cannot leak into it.
+    const pack = silver ? [0, grade.magenta, grade.yellow] : [0, 0, 0];
+    for (const [i, name] of ['c_filter_neutral', 'm_filter_neutral', 'y_filter_neutral'].entries()) {
+      const existing = f.find(field => field.name === name);
+      if (existing) existing.value = pack[i]!;
+      else f.push({ name, value: pack[i]!, layer: 'print' });
+    }
   }
   if (gate.digitalIntermediate) {
     f.push(
@@ -573,12 +691,18 @@ export function wire(p: FilmParams, gate: FeatureGate = ALL_FEATURES, catalog?: 
       },
     );
   }
+  if (gate.divere5219) f.push(
+    { name: 'divere_inversion', value: divere, layer: 'shoot' },
+    { name: 'film_input_illuminant', value: divere ? p.filmInputIlluminant : 'balanced', layer: 'shoot' },
+    { name: 'divere_density_gamma', value: clamp(p.divereDensityGamma, .5, 3), layer: 'print' },
+  );
   if (gate.overscan) {
     const fe = p.filmEdge;
     f.push({ name: 'overscan_active', value: edgeEffective(fe, gate), layer: 'shoot' });
     f.push({ name: 'overscan_pair', value: fe.pair, layer: 'shoot' });
     if (edgeEffective(fe, gate)) {
       f.push(
+        { name: 'overscan_follow_crop', value: fe.followCrop && !fe.pair, layer: 'shoot' },
         { name: 'overscan_format', value: fe.format, layer: 'shoot' },
         { name: 'overscan_mode', value: fe.view, layer: 'shoot' },
         { name: 'overscan_gate', value: fe.gate, layer: 'shoot' },
@@ -613,6 +737,20 @@ export function wire(p: FilmParams, gate: FeatureGate = ALL_FEATURES, catalog?: 
         { name: 'date_imprint_data_text', value: d.withData && d.face !== 'data' && datePrints('data', d, p.filmEdge, gate) ? d.dataText : '', layer: 'shoot' },
       );
     }
+  }
+  if (catalog?.isInstant(p.filmStock)) {
+    // Effective reflection-density study, with its integrated receiving layer.
+    // Never put it through a second paper, a roll-film edge or a date back.
+    for (const item of f) {
+      if (item.name === 'scan_film') item.value = true;
+      if (['digital_intermediate', 'extended_dynamic_range', 'overscan_active', 'overscan_pair', 'date_imprint_active'].includes(item.name)) item.value = false;
+    }
+  }
+  if(gate.upstream){
+    f.push(...extensionWire(p.extensions));
+    f.push({name:'scene_watermarks',value:p.sceneWatermarks?.length?JSON.stringify(p.sceneWatermarks):'',layer:'shoot'});
+    f.push({name:'scene_layers',value:p.sceneMasks?.length?JSON.stringify(p.sceneMasks):'',layer:'shoot'});
+    f.push({name:'scene_curve',value:p.sceneCurves&&!curvesIdentity(p.sceneCurves)?Array.from(curveTables(p.sceneCurves)).join(','):'',layer:'shoot'});
   }
   return f;
 }

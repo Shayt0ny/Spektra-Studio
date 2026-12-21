@@ -14,6 +14,8 @@ import { featureGate } from '@shared/params';
 import { AgentsSettings, MemorySettings, UpdateSettings } from './SettingsPages';
 import { diagnosticReport } from './diagnosticReport';
 import { DiagnosticSettings } from './DiagnosticSettings';
+import {GpuAccelerationSettings} from './GpuAccelerationSettings';
+import { BrandMark } from '../controls/BrandMark';
 
 function Frame({ open, onClose, title, children, actions, testId }: { open: boolean; onClose: () => void; title: string; children: React.ReactNode; actions?: React.ReactNode; testId?: string }) {
   return (
@@ -51,13 +53,19 @@ export function SettingsDialog() {
   const [diagnosticPaths, setDiagnosticPaths] = useState(false);
   const [diagnosticNotice, setDiagnosticNotice] = useState('');
   useEffect(() => {
-    if (open) {
-      void platform().appPaths().then(setPaths);
-      void host()
-        .diagnostics()
-        .then((d) => setDiag(JSON.stringify(d, null, 1)))
-        .catch(() => {});
-    }
+    if (!open) return;
+    let active = true;
+    void platform().appPaths().then(value => { if (active) setPaths(value); }).catch(() => {});
+    return () => { active = false; };
+  }, [open]);
+  useEffect(() => {
+    if (!open || page !== 'diagnostics') return;
+    let active = true;
+    setDiag('');
+    void host().diagnostics()
+      .then(d => { if (active) setDiag(JSON.stringify(d, null, 1)); })
+      .catch(() => { if (active) setDiag(tz('Diagnostics unavailable', '诊断信息暂不可用')); });
+    return () => { active = false; };
   }, [open, page]);
   const set = settingsStore.getState().set;
   return (
@@ -70,7 +78,7 @@ export function SettingsDialog() {
           </button>
         ))}
       </nav>
-      <div className="dialog-body settings-content">
+      <div key={page} className="dialog-body settings-content" data-settings-page={page}>
         {page === 'general' && (
           <>
             <div className="settings-group">
@@ -95,7 +103,7 @@ export function SettingsDialog() {
                 <button
                   className="btn"
                   onClick={() => {
-                    for (const k of ['interfaceScale', 'parametersTab', 'leftCollapsed', 'rightCollapsed', 'filmstripCollapsed', 'leftWidth', 'rightWidth', 'collapsedSections'] as const) set(k, SETTINGS_DEFAULT[k] as never);
+                    for (const k of ['interfaceScale', 'parametersTab', 'resourceTab', 'leftCollapsed', 'rightCollapsed', 'filmstripCollapsed', 'leftWidth', 'rightWidth', 'collapsedSections', 'panelOrder', 'soloPanels'] as const) set(k, SETTINGS_DEFAULT[k] as never);
                   }}
                 >
                   {t('setResetLayout')}
@@ -103,10 +111,16 @@ export function SettingsDialog() {
               </div>
             </div>
             <UpdateSettings version={paths?.version} os={paths?.os} />
+            <div className="settings-group">
+              <h3>{tz('Photo edits', '照片编辑')}</h3>
+              <ToggleRow label={tz('Remember edits for each photo', '记住每张照片的修改')} on={st.rememberPhotoEdits} onChange={v=>set('rememberPhotoEdits',v)} />
+              <p className="caption">{tz('Enabled: RAW, film, Post-Dev, crop and undo history are saved automatically and restored on reopening. Disabled: subsequent edits last for this app session only; existing saved edits remain. Enabling again saves the current photo.', '开启：自动保存每张照片的 RAW、胶片、显影后、裁剪和撤销历史，重新打开时恢复。关闭：后续修改只在本次运行中保留，不删除已有记录。重新开启时保存当前照片。')}</p>
+            </div>
           </>
         )}
         {page === 'rendering' && (
           <>
+            <GpuAccelerationSettings />
             <div className="settings-group">
               <h3>{tz('RAW decoder', 'RAW 解码器')}</h3>
               <PillMenu label={tz('RAW decoder', 'RAW 解码器')} value={st.rawDecoder}
@@ -149,8 +163,7 @@ export function SettingsDialog() {
                 }}
               />
               <div className="caption">{tz('Whether cropping changes the physical scale of grain, halation and glare. Off — the default, and the physically true answer — the crop shows less of the same negative.', '裁剪是否改变颗粒、光晕与耀光的物理尺度。关闭（默认，也是物理上正确的做法）时，裁剪只是看到同一张负片的更小部分。')}</div>
-              <ToggleRow label={tz('Decouple effects', '分离效果强度')} on={st.decoupleEffects} onChange={(v) => set('decoupleEffects', v)} />
-              <div className="caption">{tz('Show a strength for each film effect beside its switch. The strengths belong to the frame: turning this off hides the sliders and changes no picture.', '在每个胶片效果的开关旁显示强度滑块。强度属于照片本身：关闭此项只会隐藏滑块，不会改变任何画面。')}</div>
+              <div className="caption">{tz('Grain, halation and glare strength are always visible under Pre-Dev → Film effects.','颗粒、光晕和耀光强度固定显示在“显影前 → 胶片效果”，无需开启额外设置。')}</div>
             </div>
             <div className="settings-group">
               <h3>{tz('Digital Intermediate', '数字中间片')}</h3>
@@ -162,7 +175,7 @@ export function SettingsDialog() {
                 onChange={(v) => {
                   set('diBlueCompensation', v);
                   const s = sessionStore.getState();
-                  sessionStore.setState({ gate: featureGate(s.unsupported, v, s.hello?.view_options?.includes('no_film') ?? false) });
+                  sessionStore.setState({ gate: featureGate(s.unsupported, v, s.hello?.view_options?.includes('no_film') ?? false, s.hello?.capabilities?.backend?.experimental_features, s.hello?.capabilities?.backend?.paper_development === true) });
                 }}
               />
             </div>
@@ -178,7 +191,7 @@ export function SettingsDialog() {
                 <br />
                 {tz('Engine', '引擎')}: {hello ? `${hello.host_version} — ${hello.build_info}` : hostState.phase}
                 <br />
-                GPU: {hello?.backend?.device_name ?? '—'} ({hello?.backend?.api ?? '—'}) · {tz('Render core', '渲染核心')}: {String(hello?.capabilities?.backend?.render_core ?? '—')}
+                {tz('Processor','处理设备')}: {hello?.backend?.device_name ?? '—'} ({hello?.backend?.api ?? '—'}) · {tz('Render core', '渲染核心')}: {String(hello?.capabilities?.backend?.render_core ?? '—')}
                 <br />
                 {tz('Not available here', '此处不可用')}: {(hello?.capabilities?.backend?.unsupported_features as string[] | undefined)?.join(', ') || '—'}
               </div>
@@ -247,7 +260,7 @@ export function AboutDialog() {
     if (!open) return;
     void platform().appPaths().then(setPaths);
     void Promise.all(
-      ['SpektraLab-GPL-3.0.txt', 'Profiles-and-LUTs-CC-BY-SA-4.0.txt', 'README.txt', 'RawTherapee-NOTICE.txt', 'Nikon-HE-NOTICE.txt'].map(async (name) => {
+        ['SpektraLab-GPL-3.0.txt', 'Profiles-and-LUTs-CC-BY-SA-4.0.txt', 'README.txt', 'RawTherapee-NOTICE.txt', 'Nikon-HE-NOTICE.txt', 'Photo-All-NOTICE.txt', 'Mesa-CPU-NOTICE.txt', 'LLVM-CPU-LICENSE.txt', 'Upstream-profiles-20261122-NOTICE.txt', 'Minilab-NOTICE.txt'].map(async (name) => {
         try {
           const r = await fetch('assets/licenses/' + name);
           return { name, body: r.ok ? await r.text() : '' };
@@ -260,6 +273,7 @@ export function AboutDialog() {
   return (
     <Frame open={open} onClose={() => setPages({ aboutOpen: false })} title="Spektra Studio" testId="about">
       <div className="dialog-body">
+        <div className="about-brand"><BrandMark className="about-brand-mark" /><span>{tz('Film · Paper · Light', '胶片 · 相纸 · 光')}</span></div>
         <p>
           {tz('Version', '版本')} {paths?.version ?? '1.3.4'} — {tz('film and print emulation built on the spektrafilm engine.', '基于 spektrafilm 引擎的胶片与相纸模拟。')}
         </p>
@@ -269,7 +283,9 @@ export function AboutDialog() {
         <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
           <button className="btn" onClick={() => void platform().openUrl('https://github.com/andreavolpato/spektrafilm')}>Andrea Volpato · spektrafilm</button>
           <button className="btn" onClick={() => void platform().openUrl('https://github.com/JamesQiu2005/SpektraLab')}>JamesQiu2005 · SpektraLab</button>
+          <button className="btn" onClick={() => void platform().openUrl('https://github.com/YZH2006517/Photo-All')}>YZH2006517 · Photo-All</button>
         </div>
+        <p className="caption">{tz('Lighttable workflow reference: Photo-All (GPL-3.0-or-later). Spektra Studio uses its own viewer integration and native render engine.', '观片台流程参考：Photo-All（GPL-3.0-or-later）。Spektra Studio 独立实现界面集成，使用自身原生渲染引擎。')}</p>
         <p className="caption">
           {tz(
             'Spektra Studio is free software under the GNU GPL, version 3 or later. Based on SpektraLab; original authors and profile attribution follow.',
@@ -325,8 +341,8 @@ export function HostFailure() {
             {vulkan && (
               <p className="caption">
                 {tz(
-                  'Spektra Studio renders through Vulkan. Update your graphics driver, then restart the engine.',
-                  'Spektra Studio 通过 Vulkan 渲染。请更新显卡驱动，然后重启引擎。',
+                  'Restart the engine. If CPU rendering also fails, reinstall the complete package including its CPU renderer.',
+                  '请重启引擎。如果 CPU 渲染也失败，请重新解压或安装包含 CPU 渲染组件的完整程序包。',
                 )}
               </p>
             )}

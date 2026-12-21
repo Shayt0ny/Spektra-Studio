@@ -3,6 +3,7 @@
 // `pipeline.hpp`.
 #pragma once
 #include <chrono>
+#include <algorithm>
 #include <string>
 #include <cstdlib>
 #include <cstdio>
@@ -37,6 +38,9 @@ struct Pipeline::Timer {
             p_->progress_->node_ms[label_] += ms;
         }
         p_->progress_->fired += 1;
+        if(p_->progress_->observer&&p_->progress_->total_nodes>0){
+            try{p_->progress_->observer(std::min(1.0,double(p_->progress_->fired)/p_->progress_->total_nodes));}catch(...){/* Progress cannot invalidate a render. */}
+        }
     }
     Pipeline* p_;
     const char* label_;

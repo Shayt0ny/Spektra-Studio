@@ -11,6 +11,9 @@ pub mod agent_files;
 pub mod workspace;
 pub mod diagnostics;
 pub mod ai;
+pub mod render_device;
+mod render_recovery;
+pub mod preset_files;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -57,11 +60,15 @@ fn timeout_of(ms: Option<u64>) -> Duration {
 async fn host_request(
     state: State<'_, AppState>,
     method: String,
-    params: Value,
+    mut params: Value,
     timeout_ms: Option<u64>,
 ) -> Result<Response, String> {
     let lease=if matches!(method.as_str(),"cancel"|"ping"|"shutdown"){None}else{Some(state.workspace.enter()?)};
-    let reply = state.host.request(&method, params, Vec::new(), timeout_of(timeout_ms), lease).await;
+    if cfg!(windows)&&render_device::is_export(&method){params=render_device::export_snapshot(params)?;}
+    // The selected preview executor also renders the full-resolution export.
+    // Reuse its own session/caches instead of forcing another CPU process to
+    // decode and calculate the entire physical chain again.
+    let reply=state.host.request(&method,params,Vec::new(),timeout_of(timeout_ms),lease).await;
     Ok(reply_bytes(reply))
 }
 
@@ -89,6 +96,24 @@ fn host_state(state: State<'_, AppState>) -> Value {
 #[tauri::command]
 fn host_diagnostics(state: State<'_, AppState>) -> Value {
     state.host.diagnostics()
+}
+
+#[tauri::command]
+async fn gpu_acceleration_set(state:State<'_,AppState>,mode:render_device::Acceleration)->Result<(),String>{
+    let _lease=state.workspace.enter()?;
+    state.host.set_acceleration(mode).await
+}
+
+#[tauri::command]
+async fn render_cache_clear(state:State<'_,AppState>)->Result<(),String>{
+    let _lease=state.workspace.enter()?;
+    for host in [&state.host]{
+        if host.state()["phase"]==json!("ready"){
+            let reply=host.request("memory_report",json!({"release_idle":true,"release_raw_cache":true}),Vec::new(),Duration::from_secs(300),Some(state.workspace.enter()?)).await.map_err(|e|e.message)?;
+            if reply.0["ok"]!=json!(true){return Err(reply.0["error"]["message"].as_str().unwrap_or("Cannot release renderer cache").into());}
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -167,10 +192,16 @@ async fn frame_cache_key(app: AppHandle, state: State<'_, AppState>, descriptor:
     let i=launch.args.iter().position(|a|a=="--resources").ok_or("Host resource path is missing")?;
     let resources=PathBuf::from(launch.args.get(i+1).ok_or("Host resource path is missing")?);
     let fingerprint=Arc::clone(&state.cache_fingerprint);
+    let backend=state.host.state()["hello"]["capabilities"]["backend"].clone();
+    let processor=json!([backend["processing_device"],backend["gpu"],backend["math_mode"]]).to_string();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut saved=fingerprint.lock().map_err(|e|e.to_string())?;
-        if saved.is_none(){*saved=Some(frame_cache::engine_fingerprint(&launch.program,&resources)?);}
-        frame_cache::key(&descriptor,saved.as_ref().unwrap())
+        let engine={
+            let mut saved=fingerprint.lock().map_err(|e|e.to_string())?;
+            if saved.is_none(){*saved=Some(frame_cache::engine_fingerprint(&launch.program,&resources)?);}
+            saved.as_ref().unwrap().clone()
+        };
+        // Source stat/identity I/O must not serialize unrelated key requests.
+        frame_cache::key(&descriptor,&format!("{engine}:{processor}"))
     }).await.map_err(|e|e.to_string())?
 }
 
@@ -206,6 +237,11 @@ async fn frame_cache_configure(state: State<'_, AppState>, cap_bytes: u64) -> Re
 async fn frame_cache_clear(state: State<'_, AppState>) -> Result<(),String> {
     let cache=Arc::clone(&state.frames);
     tauri::async_runtime::spawn_blocking(move || cache.clear()).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+async fn frame_cache_relocate(state: State<'_,AppState>,parent:Option<String>)->Result<(),String>{
+    let cache=Arc::clone(&state.frames);
+    tauri::async_runtime::spawn_blocking(move||cache.relocate(parent.as_deref().map(std::path::Path::new))).await.map_err(|e|e.to_string())?
 }
 
 /// Small JSON documents the app keeps beside its sidecars (export recipes, a
@@ -322,6 +358,8 @@ pub fn run() {
                 workspace: workspace::Workspace::new(app.path().app_data_dir()?),
             });
             log::info!("SpektraLab {} starting on {}", app.package_info().version, std::env::consts::OS);
+            // Windows waits for the launch choice before allocating an engine.
+            #[cfg(not(windows))]
             tauri::async_runtime::spawn(async move { host.start().await });
             Ok(())
         })
@@ -345,6 +383,8 @@ pub fn run() {
             host_state,
             host_diagnostics,
             host_restart,
+            gpu_acceleration_set,
+            render_cache_clear,
             diagnostics::diagnostics_get,
             diagnostics::diagnostics_set,
             diagnostics::diagnostics_clear_logs,
@@ -366,6 +406,7 @@ pub fn run() {
             frame_cache_status,
             frame_cache_configure,
             frame_cache_clear,
+            frame_cache_relocate,
             workspace_begin,
             workspace_end,
             agent_changes,
@@ -376,6 +417,8 @@ pub fn run() {
             agent_files::agent_cli_uninstall,
             store_read,
             store_write,
+            preset_files::preset_read_text,
+            preset_files::preset_write_text,
             take_launch_paths,
             path_exists,
             ensure_dir,

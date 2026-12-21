@@ -13,7 +13,7 @@ vi.mock('../state/session', () => ({
   useSession: <T,>(selector: (state: typeof fake.state) => T) => selector(fake.state),
 }));
 vi.mock('./frameDrag', () => ({ installFrameDrag: () => () => {} }));
-vi.mock('../i18n', () => ({ t: (key: string) => key }));
+vi.mock('../i18n', () => ({ t: (key: string) => key, tz:(en:string)=>en }));
 
 let root: Root;
 let container: HTMLDivElement;
@@ -42,7 +42,8 @@ it('does not request a whole imported folder before visibility is known; request
   const { Filmstrip } = await import('./Filmstrip');
   await act(async () => root.render(<Filmstrip />));
   expect(observed.size).toBe(100);
-  expect(options).toMatchObject({ root: container.querySelector('.filmstrip-cells'), rootMargin: '0px 320px' });
+  expect(options?.root).toBe(container.querySelector('.filmstrip-cells'));
+  expect(options?.rootMargin).toBe('0px 320px');
   expect(fake.thumbnail).not.toHaveBeenCalled();
   const cells = [...observed];
   await act(async () => callback([

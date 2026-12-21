@@ -92,8 +92,9 @@ notice and the profile/font notices. The host's stb/volk sources are vendored
 under `engine/third_party`. Static native dependencies are linked into the host.
 
 Stop the development server before checking this layout. Validate the staged
-host with `engine/tests/host_colour.py` and `host_no_film.py` (Python with
-Pillow), and `host_memory.py` (standard library). The corresponding source
+host with `engine/tests/host_colour.py --host <host> --resources <engine>`
+(add `--cpu` for native FP64), `host_no_film.py` and `host_memory.py` (all
+standard-library Python). The corresponding source
 archive and binary archive each carry per-file SHA256 manifests; the external
 checksum file identifies the two final ZIPs. Build products, dependency
 caches, private photographs, user settings and local logs are not source

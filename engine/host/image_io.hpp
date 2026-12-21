@@ -86,6 +86,7 @@ struct DecodeOptions {
     spk::Json lens_profile;
     bool apply_camera_curve = false;
     spk::Json camera_profile;
+    spk::Json raw_tone;
 };
 // Thrown as a plain error string prefixed "unsupported:" when a decode option
 // cannot be honoured for this file.
@@ -97,7 +98,8 @@ bool decode_linear_prophoto(const std::filesystem::path& path, const DecodeOptio
 // RAW: the embedded preview when there is one, else a half-size decode.
 // embedded_only forbids that fallback and all non-RAW decoding.
 bool thumbnail(const std::filesystem::path& path, uint32_t long_edge, Rgba8& out,
-               std::string& source, std::string& error, bool embedded_only = false);
+               std::string& source, std::string& error, bool embedded_only = false,
+               bool* embedded_jpeg = nullptr);
 
 // --- helpers shared with the writers ---------------------------------------
 

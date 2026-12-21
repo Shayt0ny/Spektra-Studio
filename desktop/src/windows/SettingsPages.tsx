@@ -5,8 +5,9 @@ import { inTauri } from '../host/transport';
 import { platform } from '../platform';
 import { tz } from '../i18n';
 import { ToggleRow } from '../controls/controls';
-import { clearDisplayCache, configureDisplayCache, displayCacheStatus, type DisplayCacheStatus } from '../state/displayCache';
+import { clearDisplayCache, configureDisplayCache, displayCacheStatus, relocateDisplayCache, type DisplayCacheStatus } from '../state/displayCache';
 import { checkWindowsUpdate, type UpdateStatus } from './updateCheck';
+import {settingsStore,useSettings} from '../state/settings';
 import { AiAssistantSettings } from './AiAssistantSettings';
 
 const GiB = 1024 ** 3;
@@ -22,7 +23,7 @@ export function MemorySettings() {
   const [memory, setMemory] = useState<MemoryReport | null>(null);
   const [cache, setCache] = useState<DisplayCacheStatus | null>(null);
   const [cacheLoading, setCacheLoading] = useState(true);
-  const [limit, setLimit] = useState('16');
+  const [limit, setLimit] = useState('4');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   // One sample at a time; unmount cancels the timer, not an engine job. A
@@ -54,16 +55,23 @@ export function MemorySettings() {
     }
     setBusy(true); setError('');
     try {
-      if (clear) await clearDisplayCache(); else await configureDisplayCache(Math.round(n * GiB));
+      if (clear) {await clearDisplayCache();if(inTauri())await invoke('render_cache_clear');} else await configureDisplayCache(Math.round(n * GiB));
       setCache(await displayCacheStatus());
     } catch (e) { setError(String(e)); }
     finally { setBusy(false); }
+  };
+  const changeLocation=async(reset=false)=>{
+    const parent=reset?null:await platform().pickFolder(tz('Choose a disk or folder for preview cache','选择预览缓存所在磁盘或文件夹'));
+    if(!reset&&!parent)return;
+    setBusy(true);setError('');
+    try{await relocateDisplayCache(parent);setCache(await displayCacheStatus());}
+    catch(e){setError(String(e));}finally{setBusy(false);}
   };
   return <>
     <div className="settings-group">
       <h3>{tz('Engine allocations', '引擎分配')}</h3>
       <dl className="caption" data-testid="memory-ledger">
-        <dt>{tz('GPU buffers tracked by the engine', '引擎记录的 GPU 缓冲区')}</dt><dd>{formatBytes(memory?.total_bytes)}</dd>
+        <dt>{tz('Compute buffers tracked by the engine', '引擎记录的计算缓冲区')}</dt><dd>{formatBytes(memory?.total_bytes)}</dd>
         <dt>{tz('Decoded sources', '解码输入')}</dt><dd>{formatBytes(memory?.persistent?.source_bytes)}</dd>
         <dt>{tz('Negative cache', '负片缓存')}</dt><dd>{formatBytes(memory?.persistent?.cached_negative_bytes)}</dd>
         <dt>{tz('Print cache', '相纸缓存')}</dt><dd>{formatBytes(memory?.persistent?.cached_view_bytes)}</dd>
@@ -75,16 +83,21 @@ export function MemorySettings() {
     </div>
     <div className="settings-group">
       <h3>{tz('Display cache on disk', '显示磁盘缓存')}</h3>
+      <p className="caption">{tz('Default: 4 GiB. Dragging adjustments stays in memory; stable previews keep at most two recent versions per photo.','默认上限 4 GiB；拖动调整的中间预览只留在内存，同一照片的稳定效果预览最多保留两个版本。')}</p>
       <p className="caption">{tz('Recent previews also use up to 128 MiB of memory. Clear removes both memory and disk previews.', '近期预览另外使用最多 128 MiB 内存；清空会同时清除内存与磁盘预览。')}</p>
+      <p className="caption">{tz('Clear also releases idle render buffers and reusable RAW decode caches in both renderers. The current photograph and saved edits are retained; missing previews rebuild when needed.','清理也会释放两个处理器的空闲计算缓冲和可重建的 RAW 解码缓存。当前照片与编辑保留，缺少的预览会按需重建。')}</p>
       {cache ? <>
-        <p className="caption">{formatBytes(cache.bytes)} / {formatBytes(cache.cap_bytes)} · {cache.entries} {tz('pictures', '张图片')}</p>
+        {cache.available === false
+          ? <p className="caption" role="status">{tz('The cache drive is offline. Reconnect it to resume caching, or choose another location.',
+            '缓存盘已离线。接回后会自动恢复缓存，也可以选择其他位置。')}</p>
+          : <p className="caption">{formatBytes(cache.bytes)} / {formatBytes(cache.cap_bytes)} · {cache.entries} {tz('pictures', '张图片')}</p>}
         <label>{tz('Limit (GiB; 0 disables disk caching)', '上限（GiB；0 关闭磁盘缓存）')}
-          <input aria-label={tz('Cache limit', '缓存上限')} type="number" min="0" max="64" step="1" value={limit} onChange={(e) => setLimit(e.target.value)} disabled={busy} style={{ width: 80, marginLeft: 8 }} />
+          <input aria-label={tz('Cache limit', '缓存上限')} type="number" min="0" max="64" step="1" value={limit} onChange={(e) => setLimit(e.target.value)} disabled={busy || cache.available === false} style={{ width: 80, marginLeft: 8 }} />
         </label>
         <div className="row" style={{ gap: 8, marginTop: 10 }}>
-          <button className="btn" disabled={busy} onClick={() => void changeCache(false)}>{tz('Apply limit', '应用上限')}</button>
-          <button className="btn" disabled={busy} onClick={() => void changeCache(true)}>{tz('Clear display cache', '清空显示缓存')}</button>
-          <button className="btn" onClick={() => void platform().reveal(cache.path).catch((e) => setError(String(e)))}>{tz('Show folder', '显示目录')}</button>
+          <button className="btn" disabled={busy || cache.available === false} onClick={() => void changeCache(false)}>{tz('Apply limit', '应用上限')}</button>
+          <button className="btn" disabled={busy || cache.available === false} onClick={() => void changeCache(true)}>{tz('Clear display cache', '清空显示缓存')}</button>
+          <button className="btn" disabled={busy || cache.available === false} onClick={() => void platform().reveal(cache.path).catch((e) => setError(String(e)))}>{tz('Show folder', '显示目录')}</button>
         </div>
         <p className="caption mono" style={{ overflowWrap: 'anywhere' }}>{cache.path}</p>
         <p className="caption">{tz('Only rendered previews are cached; originals, edits and exports are kept separately. Entries are checked and evicted by least recent use. Clearing does not delete photographs or edits.', '这里只缓存渲染预览，原片、编辑参数和导出文件独立保存。缓存按校验及最近使用情况管理；清空不会删除照片或编辑参数。')}</p>
@@ -92,12 +105,17 @@ export function MemorySettings() {
         ? tz('Available in the desktop application.', '此功能在桌面应用中可用。')
         : cacheLoading ? tz('Loading display cache…', '正在加载显示缓存…')
           : tz('Display cache is unavailable.', '显示缓存不可用。')}</p>}
+      {inTauri()&&<><div className="cache-location-actions">
+        <button className="btn" disabled={busy} onClick={()=>void changeLocation()}>{tz('Choose cache folder…','选择缓存位置…')}</button>
+        <button className="btn" disabled={busy} onClick={()=>void changeLocation(true)}>{tz('Use default location','恢复默认位置')}</button>
+      </div><p className="caption">{tz('A dedicated Spektra-Studio-Cache folder is created there. Old preview files are cleared and rebuilt; photographs and edits stay where they are.','会在所选位置创建专用 Spektra-Studio-Cache 文件夹。旧预览会清理并按需重建，原片和调色记录保留原位置。')}</p></>}
     </div>
     {error && <p className="caption" role="alert">{error}</p>}
   </>;
 }
 
 export function UpdateSettings({ version, os }: { version?: string; os?: string }) {
+  const automatic=useSettings(s=>s.autoCheckUpdates);
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   const [checking, setChecking] = useState(false);
   const check = async () => {
@@ -107,14 +125,16 @@ export function UpdateSettings({ version, os }: { version?: string; os?: string 
   };
   return <div className="settings-group">
     <h3>{tz('Windows updates', 'Windows 更新')}</h3>
+    <ToggleRow label={tz('Check for updates automatically','自动检查更新')} on={automatic} disabled={!version||!!os&&!/windows/i.test(os)} onChange={v=>settingsStore.getState().set('autoCheckUpdates',v)}/>
     <button className="btn" disabled={checking || !version || (!!os && !/windows/i.test(os))} onClick={() => void check()}>
       {checking ? tz('Checking…', '正在检查…') : !version ? tz('Loading app version…', '正在读取应用版本…') : tz('Check for Windows updates', '检查 Windows 更新')}
     </button>
-    <p className="caption">{tz('Checks public releases only when pressed. Only a published Windows x64 package counts as an update. No photographs or settings are sent; installation is manual.', '仅在点击时检查公开发布。只有已发布的 Windows x64 安装包才视为更新；不发送照片或设置，更新由你手动安装。')}</p>
+    <p className="caption">{tz('Source: Shayt0ny/Spektra-Studio. Automatic checks run after startup, at most once a day; failures stay quiet. New Windows x64 ZIPs can be downloaded through your browser. Photographs and edits are never sent; replace the program after closing it.','更新源：Shayt0ny/Spektra-Studio。启动后后台检查，每天最多一次；联网失败不弹窗。有新版时可通过浏览器直接下载 Windows x64 压缩包，不发送照片或编辑参数；请关闭程序后再替换文件。')}</p>
     {status && <div className="caption" role="status">
       {status.kind === 'available' || status.kind === 'current' ? <>
         {status.kind === 'available' ? tz('Windows update available', '发现 Windows 更新') : tz('No newer matching Windows release', '没有更新的匹配 Windows 版本')}: {status.version}<br />{status.asset}
         <div><button className="btn" onClick={() => void platform().openUrl(status.url)}>{tz('Open release page', '打开发布页面')}</button></div>
+        {status.downloadUrl&&<button className="btn" onClick={()=>void platform().openUrl(status.downloadUrl!)}>{tz('Download Windows ZIP','下载 Windows 压缩包')}</button>}
       </> : status.kind === 'unavailable' ? tz('No Windows x64 package was found in the latest 30 releases. A macOS release is not a Windows update.', '最近 30 个发布中未找到 Windows x64 包。macOS 的发布不代表 Windows 有更新。') : `${tz('Check failed', '检查失败')}: ${'reason' in status ? status.reason : ''}`}
     </div>}
   </div>;

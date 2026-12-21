@@ -4,8 +4,10 @@
 #include "halation_psf.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <initializer_list>
 #include <sstream>
 #include <unordered_map>
 
@@ -38,6 +40,9 @@ bool is_live(const char* name) {
 }
 
 const SchemaField kFields[] = {
+    {"scene_watermarks", "camera.scene_watermarks", S, SHOOT, false, 0, 0, false},
+    {"minilab_active", "io.minilab_active", B, PRINT, false, 0, 0, false},
+    {"negative_hue_active", "io.negative_hue_active", B, PRINT, false, 0, 0, false},
     {"film_stock",               "film.info.stock",                       S, SHOOT, false, 0, 0, false},
     {"print_stock",              "print.info.stock",                      S, PRINT, false, 0, 0, false},
     {"exposure_compensation_ev", "camera.exposure_compensation_ev",       F, SHOOT, true, -8.0, 8.0, false},
@@ -46,11 +51,15 @@ const SchemaField kFields[] = {
     // schema declares it too — `parity_schema.py` compares the two tables in
     // order, not as sets.
     {"auto_exposure_method",     "camera.auto_exposure_method",           S, SHOOT, false, 0, 0, false},
-    {"film_format_mm",           "camera.film_format_mm",                 F, SHOOT, true, 4.0, 200.0, false},
+    {"exposure_baseline_ev",     "camera.exposure_baseline_ev",           F, SHOOT, true, -64.0, 64.0, false},
+    // 3…300 since 2026-11-11 (the oracle's 4…200): 8×10 sheet film is 245 mm long, a square
+    // picture on 8mm 3.68 (API-SPEC §20; `parity_schema.py` records the divergence).
+    {"film_format_mm",           "camera.film_format_mm",                 F, SHOOT, true, 3.0, 300.0, false},
     {"lens_blur_um",             "camera.lens_blur_um",                   F, SHOOT, true, 0.0, 200.0, false},
     {"halation_active",          "film_render.halation.active",           B, SHOOT, false, 0, 0, false},
     {"halation_amount",          "film_render.halation.halation_amount",  F, SHOOT, true, 0.0, 4.0, false},
     {"halation_boost_ev",        "film_render.halation.boost_ev",         F, SHOOT, true, 0.0, 8.0, false},
+    {"grain_model",              "film_render.grain.model",               S, SHOOT, false, 0, 0, false},
     {"grain_active",             "film_render.grain.active",              B, SHOOT, false, 0, 0, false},
     {"grain_sublayers_active",   "film_render.grain.sublayers_active",    B, SHOOT, false, 0, 0, false},
     {"dir_couplers_active",      "film_render.dir_couplers.active",       B, SHOOT, false, 0, 0, false},
@@ -145,10 +154,14 @@ const SchemaField kFields[] = {
     {"digital_intermediate",     "io.digital_intermediate",               B, PRINT, false, 0, 0, false},
     {"digital_intermediate_blue_compensation", "io.digital_intermediate_blue_compensation",
                                                                           B, PRINT, false, 0, 0, false},
+    {"divere_inversion",         "io.divere_inversion",                   B, SHOOT, false, 0, 0, false},
+    {"film_input_illuminant",    "io.film_input_illuminant",              S, SHOOT, false, 0, 0, false},
+    {"divere_density_gamma",     "io.divere_density_gamma",               F, PRINT, true, 0.5, 3.0, false},
     // RFC-032/031: overscan and the date back. Native-only, placed
     // before `preview_long_edge` like every native field. SHOOT layer: both
     // are exposure on the negative, so an edit re-develops it.
     {"overscan_active",          "film_render.overscan.active",           B, SHOOT, false, 0, 0, false},
+    {"overscan_follow_crop",     "film_render.overscan.follow_crop",      B, SHOOT, false, 0, 0, false},
     {"overscan_format",          "film_render.overscan.format",           S, SHOOT, false, 0, 0, false},
     {"overscan_mode",            "film_render.overscan.mode",             S, SHOOT, false, 0, 0, false},
     {"overscan_camera_seed",     "film_render.overscan.camera_seed",      I, SHOOT, true, 0.0, 2147483647.0, false},
@@ -205,10 +218,87 @@ const SchemaField kFields[] = {
     // The lens's colour filter (B&W research, 2026-10-07). Native only. SHOOT:
     // it changes the light the negative is made of.
     {"camera_filter",            "camera.filter",                         S, SHOOT, false, 0, 0, false},
+    {"diffusion_active",         "camera.optical_diffusion_active",       B, SHOOT, false, 0, 0, false},
+    {"diffusion_strength",       "camera.optical_diffusion_strength",     F, SHOOT, true, 0.0, 1.0, false},
     // The stops a recorded highlight is taken to have been clipped by, for the
     // back-reflection halo only (a film with no anti-halation layer). Native
     // only, SHOOT, after `camera_filter`. Every film with a layer ignores it.
     {"halation_headroom_ev",     "film_render.halation.headroom_ev",      F, SHOOT, true, 0.0, 8.0, false},
+    // Windows spatial controls (shayt0ny, 2026). Existing model defaults stay intact.
+    {"grain_blur",               "film_render.grain.blur",               F, SHOOT, true, 0.0, 10.0, false},
+    {"enlarger_lens_blur",        "enlarger.lens_blur",                    F, PRINT, true, 0.0, 20.0, false},
+    {"scanner_unsharp_radius",    "scanner.unsharp_mask.0",               F, PRINT, true, 0.0, 20.0, false},
+    {"scanner_unsharp_amount",    "scanner.unsharp_mask.1",               F, PRINT, true, 0.0, 4.0, false},
+    // Runtime fitted paper curves, separate from measured profile arrays.
+    // A print rebuild reuses the developed negative; identity stays inactive.
+    {"print_contrast",            "print_render.density_curves_morph.gamma_factor", F, PRINT, true, 0.6, 1.6, false},
+    {"developer_exhaustion",      "print_render.density_curves_morph.developer_exhaustion", F, PRINT, true, 0.0, 1.0, false},
+    // The Decode curve (API-SPEC §17): a table of the scene's tone before the
+    // film, on Scene Latitude's stop axis. Native only, SHOOT, after
+    // `halation_headroom_ev`. "" = off.
+    {"scene_curve",              "camera.scene_curve",                    S, SHOOT, false, 0, 0, false},
+    // `scan_hdr` (2026-11-06; API-SPEC §19): a slide's
+    // HDR scan, per dye layer (`core/scan_hdr.hpp`). Native-only, after
+    // `scene_curve`. The headroom and the stretch move the film's curves, so
+    // SHOOT; the output scale is the scan's gain, PRINT. `grain_seed` holds one
+    // realisation of the grain across renders (0 = a fresh one each, today's),
+    // SHOOT. Every default is a bypass.
+    {"scan_hdr_headroom",        "io.scan_hdr_headroom",                  F, SHOOT, true, 0.0, 16.0, false},
+    {"scan_hdr_stretch",         "io.scan_hdr_stretch",                   B, SHOOT, false, 0, 0, false},
+    {"scan_hdr_output_scale",    "io.scan_hdr_output_scale",              F, PRINT, true, 0.0625, 1.0, false},
+    {"grain_seed",               "settings.film_seed",                    I, SHOOT, true, 0.0, 2147483647.0, false},
+    // API-SPEC §21 (2026-11-09; in this engine 2026-11-11):
+    // leaks in the picture, the MZ-S data line, 120 from 65 mm cine film, the
+    // full-width 135 frame's falloff, and the lens (diffusion filter and
+    // aberrations). Native-only, SHOOT, not live, after `grain_seed` in
+    // one fixed order; every default renders byte for byte as before.
+    {"diffusion_filter_active",          "camera.diffusion_filter.active",          B, SHOOT, false, 0, 0, false},
+    {"diffusion_filter_family",          "camera.diffusion_filter.filter_family",   S, SHOOT, false, 0, 0, false},
+    {"diffusion_filter_strength",        "camera.diffusion_filter.strength",        F, SHOOT, true, 0.0, 2.0, false},
+    {"diffusion_filter_spatial_scale",   "camera.diffusion_filter.spatial_scale",   F, SHOOT, true, 0.25, 4.0, false},
+    {"diffusion_filter_halo_warmth",     "camera.diffusion_filter.halo_warmth",     F, SHOOT, true, -1.5, 1.5, false},
+    {"diffusion_filter_core_intensity",  "camera.diffusion_filter.core_intensity",  F, SHOOT, true, 0.0, 4.0, false},
+    {"diffusion_filter_core_size",       "camera.diffusion_filter.core_size",       F, SHOOT, true, 0.25, 4.0, false},
+    {"diffusion_filter_halo_intensity",  "camera.diffusion_filter.halo_intensity",  F, SHOOT, true, 0.0, 4.0, false},
+    {"diffusion_filter_halo_size",       "camera.diffusion_filter.halo_size",       F, SHOOT, true, 0.25, 4.0, false},
+    {"diffusion_filter_bloom_intensity", "camera.diffusion_filter.bloom_intensity", F, SHOOT, true, 0.0, 4.0, false},
+    {"diffusion_filter_bloom_size",      "camera.diffusion_filter.bloom_size",      F, SHOOT, true, 0.25, 4.0, false},
+    {"lens_aberrations_active",  "camera.lens_aberrations.active",              B, SHOOT, false, 0, 0, false},
+    {"lens_field_curvature_um",  "camera.lens_aberrations.field_curvature_um",  F, SHOOT, true, 0.0, 120.0, false},
+    {"lens_astigmatism_um",      "camera.lens_aberrations.astigmatism_um",      F, SHOOT, true, -120.0, 120.0, false},
+    {"lens_field_exponent",      "camera.lens_aberrations.field_exponent",      F, SHOOT, true, 1.0, 4.0, false},
+    {"lens_sharp_radius",        "camera.lens_aberrations.sharp_radius",        F, SHOOT, true, 0.0, 0.8, false},
+    {"lens_coma_um",             "camera.lens_aberrations.coma_um",             F, SHOOT, true, -150.0, 150.0, false},
+    {"lens_spherical_amount",    "camera.lens_aberrations.spherical_amount",    F, SHOOT, true, 0.0, 0.6, false},
+    {"lens_spherical_um",        "camera.lens_aberrations.spherical_um",        F, SHOOT, true, 10.0, 400.0, false},
+    {"lens_lateral_ca_r",        "camera.lens_aberrations.lateral_ca_r",        F, SHOOT, true, -3.0, 3.0, false},
+    {"lens_lateral_ca_b",        "camera.lens_aberrations.lateral_ca_b",        F, SHOOT, true, -3.0, 3.0, false},
+    {"lens_loca_um",             "camera.lens_aberrations.loca_um",             F, SHOOT, true, 0.0, 30.0, false},
+    {"lens_loca_sign",           "camera.lens_aberrations.loca_sign",           S, SHOOT, false, 0, 0, false},
+    {"lens_loca_highlight_gate", "camera.lens_aberrations.loca_highlight_gate", F, SHOOT, true, 0.0, 1.0, false},
+    {"leak_kind",                "film_render.leak.kind",                       S, SHOOT, false, 0, 0, false},
+    {"leak_amount",              "film_render.leak.amount",                     F, SHOOT, true, 0.0, 4.0, false},
+    {"leak_rate",                "film_render.leak.rate",                       F, SHOOT, true, 0.0, 1.0, false},
+    {"leak_front",               "film_render.leak.front",                      F, SHOOT, true, -1.0, 1.0, false},
+    {"date_imprint_data_placement", "film_render.date_imprint.data_placement",  S, SHOOT, false, 0, 0, false},
+    {"date_imprint_data_leader",    "film_render.date_imprint.data_leader",     S, SHOOT, false, 0, 0, false},
+    {"overscan_perforation",     "film_render.overscan.perforation",            S, SHOOT, false, 0, 0, false},
+    {"overscan_falloff",         "film_render.overscan.falloff",                F, SHOOT, true, 0.0, 1.5, false},
+    // RFC-052 §6.4 (API-SPEC §23): the stamp of the session's scene layers,
+    // whose planes and gains `spk_set_scene_layers` hands over. Native-only,
+    // SHOOT (a layer is exposure on the negative), not live, after
+    // `overscan_falloff`. "" = none: the node is not dispatched.
+    {"scene_layers",             "camera.scene_layers",                         S, SHOOT, false, 0, 0, false},
+    // API-SPEC §21.8 (2026-11-15): the leak's own seed. Native-only, SHOOT, not
+    // live, default 0 (the camera's and the frame's draws, byte for byte as
+    // before), after `scene_layers`. An engine that has it also makes
+    // `leak_kind = spot` on every format (and, 2026-11-15 to -16, knew `leak_kind = edge`, now `leak_edge`).
+    {"leak_seed",                "film_render.leak.seed",                       I, SHOOT, true, 0.0, 2147483647.0, false},
+    // API-SPEC §21.9 (2026-11-16): the edge burn's own strength, beside the
+    // leak's kind rather than one of them. Native-only, SHOOT, not live,
+    // default 0 (none: byte for byte as before), after `leak_seed`. It shares
+    // the leak's seed, rate, front share and jitter; `leak_amount` is the kind's.
+    {"leak_edge",                "film_render.leak.edge",                       F, SHOOT, true, 0.0, 4.0, false},
     // The app's *preview resolution*: the `live` tier's long edge, and so the
     // size every interactive edit renders at. PRINT layer, because it is a
     // decision about the canvas rather than about the film -- but it is one of
@@ -229,9 +319,18 @@ const SchemaField* find_field(const std::string& name) {
 // error here and a test failure there, never a silently ignored slider.
 
 double* float_slot(Params& p, const std::string& path) {
+    if (path == "io.divere_density_gamma") return &p.io.divere_density_gamma;
     if (path == "camera.exposure_compensation_ev") return &p.camera.exposure_compensation_ev;
+    if (path == "camera.exposure_baseline_ev") return &p.camera.exposure_baseline_ev;
     if (path == "camera.film_format_mm") return &p.camera.film_format_mm;
     if (path == "camera.lens_blur_um") return &p.camera.lens_blur_um;
+    if (path == "camera.optical_diffusion_strength") return &p.camera.optical_diffusion_strength;
+    if (path == "film_render.grain.blur") return &p.film_render.grain.blur;
+    if (path == "enlarger.lens_blur") return &p.enlarger.lens_blur;
+    if (path == "scanner.unsharp_mask.0") return &p.scanner.unsharp_mask[0];
+    if (path == "scanner.unsharp_mask.1") return &p.scanner.unsharp_mask[1];
+    if (path == "print_render.density_curves_morph.gamma_factor") return &p.print_render.density_curves_morph.gamma_factor;
+    if (path == "print_render.density_curves_morph.developer_exhaustion") return &p.print_render.density_curves_morph.developer_exhaustion;
     if (path == "film_render.halation.halation_amount") return &p.film_render.halation.halation_amount;
     if (path == "film_render.halation.boost_ev") return &p.film_render.halation.boost_ev;
     if (path == "film_render.halation.headroom_ev") return &p.film_render.halation.headroom_ev;
@@ -276,11 +375,42 @@ double* float_slot(Params& p, const std::string& path) {
     if (path == "film_render.date_imprint.inset_x") return &p.film_render.date_imprint.inset_x;
     if (path == "film_render.date_imprint.inset_y") return &p.film_render.date_imprint.inset_y;
     if (path == "print_render.glare.amount") return &p.print_render.glare.amount;
+    if (path == "io.scan_hdr_headroom") return &p.io.scan_hdr_headroom;
+    if (path == "io.scan_hdr_output_scale") return &p.io.scan_hdr_output_scale;
+    // API-SPEC §21
+    if (path == "camera.diffusion_filter.strength") return &p.camera.diffusion_filter.strength;
+    if (path == "camera.diffusion_filter.spatial_scale") return &p.camera.diffusion_filter.spatial_scale;
+    if (path == "camera.diffusion_filter.halo_warmth") return &p.camera.diffusion_filter.halo_warmth;
+    if (path == "camera.diffusion_filter.core_intensity") return &p.camera.diffusion_filter.core_intensity;
+    if (path == "camera.diffusion_filter.core_size") return &p.camera.diffusion_filter.core_size;
+    if (path == "camera.diffusion_filter.halo_intensity") return &p.camera.diffusion_filter.halo_intensity;
+    if (path == "camera.diffusion_filter.halo_size") return &p.camera.diffusion_filter.halo_size;
+    if (path == "camera.diffusion_filter.bloom_intensity") return &p.camera.diffusion_filter.bloom_intensity;
+    if (path == "camera.diffusion_filter.bloom_size") return &p.camera.diffusion_filter.bloom_size;
+    if (path == "camera.lens_aberrations.field_curvature_um") return &p.camera.lens_aberrations.field_curvature_um;
+    if (path == "camera.lens_aberrations.astigmatism_um") return &p.camera.lens_aberrations.astigmatism_um;
+    if (path == "camera.lens_aberrations.field_exponent") return &p.camera.lens_aberrations.field_exponent;
+    if (path == "camera.lens_aberrations.sharp_radius") return &p.camera.lens_aberrations.sharp_radius;
+    if (path == "camera.lens_aberrations.coma_um") return &p.camera.lens_aberrations.coma_um;
+    if (path == "camera.lens_aberrations.spherical_amount") return &p.camera.lens_aberrations.spherical_amount;
+    if (path == "camera.lens_aberrations.spherical_um") return &p.camera.lens_aberrations.spherical_um;
+    if (path == "camera.lens_aberrations.lateral_ca_r") return &p.camera.lens_aberrations.lateral_ca_r;
+    if (path == "camera.lens_aberrations.lateral_ca_b") return &p.camera.lens_aberrations.lateral_ca_b;
+    if (path == "camera.lens_aberrations.loca_um") return &p.camera.lens_aberrations.loca_um;
+    if (path == "camera.lens_aberrations.loca_highlight_gate") return &p.camera.lens_aberrations.loca_highlight_gate;
+    if (path == "film_render.leak.amount") return &p.film_render.leak.amount;
+    if (path == "film_render.leak.rate") return &p.film_render.leak.rate;
+    if (path == "film_render.leak.front") return &p.film_render.leak.front;
+    if (path == "film_render.leak.edge") return &p.film_render.leak.edge;
+    if (path == "film_render.overscan.falloff") return &p.film_render.overscan.falloff;
     return nullptr;
 }
 
 bool* bool_slot(Params& p, const std::string& path) {
+    if (path == "io.negative_hue_active") return &p.io.negative_hue_active;
+    if (path == "io.minilab_active") return &p.io.minilab_active;
     if (path == "camera.auto_exposure") return &p.camera.auto_exposure;
+    if (path == "camera.optical_diffusion_active") return &p.camera.optical_diffusion_active;
     if (path == "film_render.halation.active") return &p.film_render.halation.active;
     if (path == "film_render.halation.antihalation_removed")
         return &p.film_render.halation.antihalation_removed;
@@ -296,7 +426,9 @@ bool* bool_slot(Params& p, const std::string& path) {
     if (path == "scanner.black_correction") return &p.scanner.black_correction;
     if (path == "io.output_cctf_encoding") return &p.io.output_cctf_encoding;
     if (path == "io.scan_film") return &p.io.scan_film;
+    if (path == "io.scan_hdr_stretch") return &p.io.scan_hdr_stretch;
     if (path == "io.digital_intermediate") return &p.io.digital_intermediate;
+    if (path == "io.divere_inversion") return &p.io.divere_inversion;
     if (path == "io.digital_intermediate_blue_compensation")
         return &p.io.digital_intermediate_blue_compensation;
     if (path == "settings.striped") return &p.settings.striped;
@@ -304,12 +436,17 @@ bool* bool_slot(Params& p, const std::string& path) {
     if (path == "camera.scene_latitude.active") return &p.camera.scene_latitude.active;
     if (path == "camera.scene_latitude.b_active") return &p.camera.scene_latitude.b_active;
     if (path == "film_render.overscan.active") return &p.film_render.overscan.active;
+    if (path == "film_render.overscan.follow_crop") return &p.film_render.overscan.follow_crop;
     if (path == "film_render.overscan.pair") return &p.film_render.overscan.pair;
     if (path == "film_render.date_imprint.active") return &p.film_render.date_imprint.active;
+    if (path == "camera.diffusion_filter.active") return &p.camera.diffusion_filter.active;
+    if (path == "camera.lens_aberrations.active") return &p.camera.lens_aberrations.active;
     return nullptr;
 }
 
 std::string* str_slot(Params& p, const std::string& path) {
+    if (path == "io.film_input_illuminant") return &p.io.film_input_illuminant;
+    if (path == "film_render.grain.model") return &p.film_render.grain.model;
     if (path == "film.info.stock") return &p.film_stock;
     if (path == "print.info.stock") return &p.print_stock;
     if (path == "io.input_color_space") return &p.io.input_color_space;
@@ -317,6 +454,9 @@ std::string* str_slot(Params& p, const std::string& path) {
     if (path == "io.output_color_space") return &p.io.output_color_space;
     if (path == "camera.auto_exposure_method") return &p.camera.auto_exposure_method;
     if (path == "camera.filter") return &p.camera.filter;
+    if (path == "camera.scene_curve") return &p.camera.scene_curve;
+    if (path == "camera.scene_watermarks") return &p.camera.scene_watermarks;
+    if (path == "camera.scene_layers") return &p.camera.scene_layers;
     if (path == "camera.scene_latitude.norm") return &p.camera.scene_latitude.norm;
     if (path == "print_render.contrast_mask.scheme") return &p.print_render.contrast_mask.scheme;
     if (path == "film_render.overscan.format") return &p.film_render.overscan.format;
@@ -331,6 +471,12 @@ std::string* str_slot(Params& p, const std::string& path) {
     if (path == "film_render.overscan.gate") return &p.film_render.overscan.gate;
     if (path == "film_render.overscan.holes") return &p.film_render.overscan.holes;
     if (path == "film_render.overscan.carrier") return &p.film_render.overscan.carrier;
+    if (path == "camera.diffusion_filter.filter_family") return &p.camera.diffusion_filter.filter_family;
+    if (path == "camera.lens_aberrations.loca_sign") return &p.camera.lens_aberrations.loca_sign;
+    if (path == "film_render.leak.kind") return &p.film_render.leak.kind;
+    if (path == "film_render.date_imprint.data_placement") return &p.film_render.date_imprint.data_placement;
+    if (path == "film_render.date_imprint.data_leader") return &p.film_render.date_imprint.data_leader;
+    if (path == "film_render.overscan.perforation") return &p.film_render.overscan.perforation;
     return nullptr;
 }
 
@@ -342,6 +488,8 @@ int* int_slot(Params& p, const std::string& path) {
     if (path == "film_render.overscan.camera_seed") return &p.film_render.overscan.camera_seed;
     if (path == "film_render.overscan.frame_seed") return &p.film_render.overscan.frame_seed;
     if (path == "film_render.overscan.frame_number") return &p.film_render.overscan.frame_number;
+    if (path == "settings.film_seed") return &p.settings.film_seed;
+    if (path == "film_render.leak.seed") return &p.film_render.leak.seed;
     return nullptr;
 }
 
@@ -371,6 +519,37 @@ bool is_known_scene_latitude_norm(const std::string& norm) {
     return norm == "power" || norm == "y" || norm == "max";
 }
 
+bool parse_scene_curve(const std::string& text, std::vector<float>& table, size_t& n, std::string& error) {
+    table.clear();
+    n = 0;
+    if (text.empty()) return true;
+    const char* p = text.c_str();
+    while (*p) {
+        char* end = nullptr;
+        const double v = std::strtod(p, &end);
+        if (end == p || !std::isfinite(v) || v < 0.0 || v > 1.0) {
+            error = "'scene_curve' must be comma-separated numbers in 0..1";
+            table.clear();
+            return false;
+        }
+        table.push_back(float(v));
+        p = end;
+        if (*p == ',') ++p;
+        else if (*p) {
+            error = "'scene_curve' must be comma-separated numbers in 0..1";
+            table.clear();
+            return false;
+        }
+    }
+    if (table.size() % kSceneCurveRows != 0 || table.size() / kSceneCurveRows < 2) {
+        error = "'scene_curve' must hold five rows of at least two samples (rgb, luma, r, g, b)";
+        table.clear();
+        return false;
+    }
+    n = table.size() / kSceneCurveRows;
+    return true;
+}
+
 bool is_known_camera_filter(const std::string& name) {
     if (name.empty()) return true;
     for (const CameraFilter& f : kCameraFilters) if (name == f.name) return true;
@@ -378,7 +557,8 @@ bool is_known_camera_filter(const std::string& name) {
 }
 
 const std::vector<SchemaField>& schema_fields() {
-    static const std::vector<SchemaField> v(std::begin(kFields), std::end(kFields));
+    // Never destroyed: read by a render, which may still run while `exit()` tears the statics down (colour.cpp).
+    static const auto& v = *new const std::vector<SchemaField>(std::begin(kFields), std::end(kFields));
     return v;
 }
 
@@ -420,6 +600,18 @@ bool validate_delta(const Json& delta, std::string& error, std::string& param) {
         const SchemaField* f = find_field(kv.first);
         if (!f) { error = "unknown parameter '" + kv.first + "'"; param = kv.first; return false; }
         const Json& v = kv.second;
+#ifndef SPK_EXPERIMENTAL_5219
+        if(kv.first=="divere_inversion"&&v.is_bool()&&v.as_bool()){
+            error="The independent 5219 experiment is not included in this build";param=kv.first;return false;
+        }
+#endif
+        if (kv.first == "film_input_illuminant" && v.is_string() &&
+            v.as_string() != "balanced" && v.as_string() != "T" && v.as_string() != "D65") {
+            error = "film_input_illuminant must be balanced, T or D65"; param = kv.first; return false;
+        }
+        if (kv.first == "grain_model" && v.is_string() && v.as_string() != "standard") {
+            error = "grain_model must be 'standard'; the experimental model is withdrawn"; param = kv.first; return false;
+        }
         // A JSON bool is not a number, and the reference rejects it explicitly
         // for a float field rather than letting `true` become 1.0.
         const bool wrong =
@@ -451,6 +643,33 @@ bool validate_delta(const Json& delta, std::string& error, std::string& param) {
             error = "'contrast_mask_scheme' = '" + v.as_string() + "' is not a scheme (gaussian)";
             param = kv.first;
             return false;
+        }
+        if (kv.first == "scene_curve") {
+            std::vector<float> table;
+            size_t n = 0;
+            if (!parse_scene_curve(v.as_string(), table, n, error)) { param = kv.first; return false; }
+        }
+        // API-SPEC §21: the new enumerated strings (2026-11-09).
+        {
+            struct Enum { const char* field; const char* names; std::initializer_list<const char*> ok; };
+            static const Enum kEnums[] = {
+                {"diffusion_filter_family", "black_pro_mist, pro_mist, glimmerglass, cinebloom",
+                 {"black_pro_mist", "pro_mist", "glimmerglass", "cinebloom"}},
+                {"lens_loca_sign", "purple, green", {"purple", "green"}},
+                {"leak_kind", "off, auto, band, wash, spot", {"off", "auto", "band", "wash", "spot"}},
+                {"date_imprint_data_placement", "gap, perfs", {"gap", "perfs"}},
+                {"overscan_perforation", "none, ks65", {"none", "ks65"}},
+            };
+            for (const Enum& en : kEnums) {
+                if (kv.first != en.field) continue;
+                bool ok = false;
+                for (const char* name : en.ok) ok = ok || v.as_string() == name;
+                if (!ok) {
+                    error = "'" + kv.first + "' = '" + v.as_string() + "' is not one of (" + en.names + ")";
+                    param = kv.first;
+                    return false;
+                }
+            }
         }
         if (kv.first == "scene_latitude_norm" && !is_known_scene_latitude_norm(v.as_string())) {
             error = "'scene_latitude_norm' = '" + v.as_string() +
@@ -495,6 +714,10 @@ void apply_delta(Params& params, const Json& delta) {
             case FieldType::Str: if (std::string* s = str_slot(params, f->path)) *s = kv.second.as_string(); break;
             case FieldType::Int: if (int* s = int_slot(params, f->path)) *s = kv.second.as_int(); break;
         }
+    }
+    if(delta.has("print_contrast")||delta.has("developer_exhaustion")){
+        auto& morph=params.print_render.density_curves_morph;
+        morph.active=morph.gamma_factor!=1.0||morph.developer_exhaustion>0.0;
     }
 }
 
@@ -541,24 +764,26 @@ void apply_halation_preset(Params& p) {
     const std::string& use = p.film.info.use;
     const std::string ah = p.film_render.halation.antihalation_removed ? std::string("no")
                                                                        : p.film.info.antihalation;
-    // 1.3.4, the owner's decision: the back-reflection model is the film's own
-    // -- a profile tagged `no` (CineStill 800T) -- and not the switch. A film
-    // with its layer switched off (`antihalation_removed`) keeps the 1.3.3
-    // Gaussian `no` preset, so every saved edit renders as it did.
-    const bool own_no = p.film.info.antihalation == "no";
+    // 2.0 (the owner's decision, 2026-10-23, after 1.3.4 kept it CineStill's
+    // own): a film with no layer is a film with no layer. A profile tagged `no`
+    // (CineStill 800T) and any film whose layer is switched off
+    // (`antihalation_removed`) take the same back-reflection optics and the
+    // same headroom. The base geometry (120 um acetate) and the per-layer
+    // strengths are CineStill's -- the one stock they were measured on; a film
+    // whose own stack differs would want its own (GPT Astra's study, section 5).
+    // 1.3.x keeps the Gaussian `no` preset for the switch (release-1.3.4).
     const double sigma = use == "cine" ? 50.0 : 65.0;
     double s0, s1, s2;
     if (ah == "strong") { s0 = 0.015; s1 = 0.005; s2 = 0.0; }
     else if (ah == "weak") { s0 = 0.08; s1 = 0.02; s2 = 0.0; }
-    else if (ah == "no" && own_no) { s0 = kBackReflectionStrength[0]; s1 = kBackReflectionStrength[1]; s2 = kBackReflectionStrength[2]; }
-    else if (ah == "no") { s0 = 0.30; s1 = 0.10; s2 = 0.015; }
+    else if (ah == "no") { s0 = kBackReflectionStrength[0]; s1 = kBackReflectionStrength[1]; s2 = kBackReflectionStrength[2]; }
     else return;   // an unknown tag leaves the defaults, as the dict lookup does
     if (use != "still" && use != "cine") return;
     set3(p.film_render.halation.halation_first_sigma_um, sigma, sigma, sigma);
     set3(p.film_render.halation.halation_strength, s0, s1, s2);
     // No layer at all: the rear face of the base is a mirror, and the halo is
     // its geometry (`HalationParams::back_reflection`), not a Gaussian guess.
-    p.film_render.halation.back_reflection = own_no;
+    p.film_render.halation.back_reflection = ah == "no";
 }
 
 namespace {
@@ -593,7 +818,14 @@ void apply_film_specifics(Params& p) {
 }  // namespace
 
 bool digest(Params& p, const Json& neutral_filters, std::string& error) {
-    (void)error;
+    if (p.film.info.support == "integral_reflection") {
+        p.io.scan_film = true;
+        p.io.digital_intermediate = false;
+        if (p.film_render.overscan.active || p.film_render.date_imprint.active) {
+            error = "instant reflection studies do not support roll-film overscan or date imprints";
+            return false;
+        }
+    }
     // `apply_database_neutral_print_filters`: print stock -> illuminant ->
     // film stock -> (c, m, y). A missing entry leaves the defaults, which is
     // what the reference does after printing a warning.
@@ -612,6 +844,7 @@ bool digest(Params& p, const Json& neutral_filters, std::string& error) {
     }
 
     if (p.settings.preview_mode) {
+        p.camera.optical_diffusion_active = false;
         p.enlarger.lens_blur = 0.0;
         p.film_render.dir_couplers.diffusion_size_um = 0.0;
         p.film_render.grain.active = false;
@@ -629,6 +862,7 @@ bool digest(Params& p, const Json& neutral_filters, std::string& error) {
         p.debug.deactivate_spatial_effects = true;
         p.debug.deactivate_stochastic_effects = true;
         p.camera.auto_exposure = false;
+        p.camera.exposure_baseline_ev = 0.0;
         p.camera.exposure_compensation_ev = 0.0;
         p.enlarger.print_exposure_compensation = false;
         p.enlarger.print_exposure = 1.0;
@@ -654,6 +888,8 @@ bool digest(Params& p, const Json& neutral_filters, std::string& error) {
         p.enlarger.lens_blur = 0.0;
         p.enlarger.diffusion_filter.active = false;
         p.camera.diffusion_filter.active = false;
+        p.camera.optical_diffusion_active = false;
+        p.camera.lens_aberrations.active = false;
         p.scanner.lens_blur = 0.0;
         set2(p.scanner.unsharp_mask, 0.0, 0.0);
     }

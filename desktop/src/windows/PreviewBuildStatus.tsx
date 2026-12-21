@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useI18n } from '../i18n';
 import type { PreviewQueue } from '../state/previewQueue';
 import './previewBuildStatus.css';
@@ -7,8 +7,14 @@ import './previewBuildStatus.css';
 export function PreviewBuildStatus({ queue }: { queue: PreviewQueue }) {
   const state = useSyncExternalStore(queue.subscribe, queue.getSnapshot, queue.getSnapshot);
   const { tz } = useI18n();
-  if (state.total === 0) return null;
   const finished = !state.current && state.completed + state.failed + state.skipped === state.total;
+  const [dismissed, setDismissed] = useState<typeof state | null>(null);
+  useEffect(() => {
+    if (!finished || !state.total || state.failed) return;
+    const timer = setTimeout(() => setDismissed(state), 4500);
+    return () => clearTimeout(timer);
+  }, [finished, state]);
+  if (!state.total || state === dismissed) return null;
   const heading = finished
     ? tz('Camera preview preparation complete', '相机预览准备完成')
     : state.paused
@@ -27,6 +33,7 @@ export function PreviewBuildStatus({ queue }: { queue: PreviewQueue }) {
         {state.skipped > 0 && ` · ${state.skipped} ${tz('not cached', '张未缓存')}`}
         {state.failed > 0 && ` · ${state.failed} ${tz('could not be generated', '张未能生成')}`}
       </span>
+      <span className="preview-build-percent">{Math.floor((state.completed+state.failed+state.skipped)/state.total*100)}%<progress max={state.total} value={state.completed+state.failed+state.skipped} aria-label={tz('Camera preview progress','相机预览进度')}/></span>
       {!finished && <div className="preview-build-actions">
         <button type="button" onClick={() => queue.setPaused(!state.paused)}>
           {state.paused ? tz('Resume', '继续') : tz('Pause', '暂停')}

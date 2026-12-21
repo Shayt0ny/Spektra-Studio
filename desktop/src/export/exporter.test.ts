@@ -6,7 +6,9 @@ import { captureExportFrames, exportFrame, renderProof, hostWrites, type FrameTo
 import { DEFAULT_RECIPES } from './recipes';
 import { GEOMETRY_DEFAULT } from '@shared/geometry';
 import { newHole, newPair, pairFitRegion } from '@shared/pair';
+import { renderSeed } from '../host/renderSeed';
 import type * as PlatformModule from '../platform';
+import { cameraDecodeKey } from '@shared/cameraExposure';
 
 const fake = vi.hoisted(() => ({
   request: vi.fn(), renderProof: vi.fn(), open: vi.fn(), close: vi.fn(), probe: vi.fn(),
@@ -46,14 +48,54 @@ beforeEach(() => {
     bytes: 123, timings_ms: { total: 123 } }, payload: new Uint8Array() });
 });
 
+it('freezes camera-reference gain exactly once for proof/export and strips source provenance from a portable recipe', async () => {
+  const sidecar = structuredClone(newSidecar());
+  sidecar.params = { ...sidecar.params, autoExposure: false, exposureBaselineEV: 1.25, exposureCompensationEV: .4 };
+  sidecar.cameraExposure = { mode: 'camera-preview', reference: { source: 'embedded-jpeg', sourceKey: 'owned-source-decode',
+    sourcePath: 'D:/photos/a.NEF', decodeKey: cameraDecodeKey(sidecar.decode), fileKey: '[100,2]', ev: 1.25 } };
+  const [prepared] = await captureExportFrames(['D:/photos/a.NEF'], { path: 'D:/photos/a.NEF', sidecar,
+    native: { width: 6000, height: 4000 }, metadata: {}, session: 'editor' }, catalog, ALL_FEATURES, false);
+  expect(prepared && 'frame' in prepared).toBe(true); if (!prepared || !('frame' in prepared)) return;
+  sidecar.params.exposureBaselineEV = 9;
+  expect(prepared.frame.recipe).not.toHaveProperty('cameraExposure');
+  await exportFrame(recipe(), prepared.frame, catalog, ['export_frame']);
+  expect(fake.request.mock.calls[0]?.[1]).toMatchObject({ params: { auto_exposure: false, exposure_baseline_ev: 1.25, exposure_compensation_ev: .4 } });
+  expect(fake.request.mock.calls[0]?.[1]).not.toHaveProperty('camera_exposure_reference');
+  fake.renderProof.mockResolvedValue({ proof: { generation: 4 } });
+  await renderProof(recipe(), prepared.frame, catalog, ['render_proof'], 'srgb', 512, 4);
+  expect(fake.renderProof.mock.calls[0]?.[0]).toMatchObject({ params: { auto_exposure: false, exposure_baseline_ev: 1.25, exposure_compensation_ev: .4 } });
+});
+
 describe('export without film simulation', () => {
+  it('routes PNG16 and lossless WebP to advertised native codecs, with the frozen whole-film amount', async () => {
+    const f=frame();f.filmStrength=.2;
+    for(const id of ['png16-srgb','webp-lossless']) {
+      const r=structuredClone(DEFAULT_RECIPES.find(x=>x.id===id)!);fake.request.mockClear();
+      expect((await exportFrame(r,f,catalog,['export_frame'],{exportFormats:['png16','webp-lossless']})).kind).toBe('written');
+      expect(fake.request.mock.calls[0]?.[1]).toMatchObject({format:id==='png16-srgb'?'png16':'webp-lossless',film_strength:.2});
+    }
+  });
+  it('writes a full-size neutral RAW master and keeps the file recipe separate from a byte-exact original copy', async () => {
+    const f=frame();f.filmStrength=.2;f.adjustments.exposure=2;f.geometry={...GEOMETRY_DEFAULT,quarterTurns:1};
+    const master=structuredClone(DEFAULT_RECIPES.find(x=>x.id==='raw-master')!);
+    expect((await exportFrame(master,f,catalog,['export_frame'],{frameOptions:['no-film']})).kind).toBe('written');
+    expect(fake.request.mock.calls[0]?.[1]).toMatchObject({format:'tiff16',no_film:true,long_edge:0,geometry:GEOMETRY_DEFAULT,adjustments:{exposure:0}});
+    expect(fake.request.mock.calls[0]?.[1]).not.toHaveProperty('film_strength');
+    fake.request.mockClear();const original=structuredClone(DEFAULT_RECIPES.find(x=>x.id==='original-copy')!);original.existing='overwrite';
+    expect((await exportFrame(original,f,catalog,['copy_original'])).kind).toBe('written');
+    expect(fake.request.mock.calls[0]?.[0]).toBe('copy_original');
+    expect(fake.request.mock.calls[0]?.[1]).toMatchObject({source_path:f.path,overwrite:false,recipe:{adjustments:{exposure:2}}});
+    expect(fake.request.mock.calls[0]?.[1].path).toMatch(/\.NEF$/);
+  });
   it('omits the bypass wire key entirely for ordinary film output and proof', async () => {
     const f = frame();
     await exportFrame(recipe(), f, catalog, ['export_frame']);
     expect(fake.request.mock.calls[0]![1]).not.toHaveProperty('no_film');
+    expect(fake.request.mock.calls[0]![1].stochastic_seed).toBe(renderSeed(f.path));
     fake.renderProof.mockResolvedValue({ proof: { generation: 1 } });
     await renderProof(recipe(), f, catalog, ['render_proof'], 'srgb', 512, 1);
     expect(fake.renderProof.mock.calls[0]![0]).not.toHaveProperty('no_film');
+    expect(fake.renderProof.mock.calls[0]![0].stochastic_seed).toBe(renderSeed(f.path));
   });
 
   it('freezes selected and background bypass settings with photo geometry and separate film geometry', async () => {
@@ -424,4 +466,27 @@ it('reports export failures in Simplified Chinese when the interface is (1.3.4 E
       .toMatchObject({ kind: 'failed', message: '此引擎不支持完整画面导出（export_frame），请更新引擎后再导出。' });
     await expect(renderProof(recipe(), frame(), catalog, ['export_frame'], 'srgb', 512, 1)).rejects.toThrow('此引擎不支持导出软打样');
   } finally { setLanguage('english'); vi.unstubAllGlobals(); }
+});
+
+it('uses the in-memory background edits and frozen RAW decoder for proof and export', async () => {
+  const sc = structuredClone(newSidecar());
+  sc.adjustments.exposure = .75;
+  sc.decode = { ...sc.decode, rawDecoder: 'libraw', whiteBalance: 'Custom', temperature: 4700, tint: 8 };
+  const source = { load: async () => encodeSidecar(sc), rawDecoder: 'candidate' as const };
+  const [prepared] = await captureExportFrames(['other.DNG'], null, catalog, ALL_FEATURES, false, () => false, source);
+  if (!prepared || !('frame' in prepared)) throw new Error('Missing frame');
+  expect(fake.sidecarLoad).not.toHaveBeenCalled();
+  expect(prepared.frame.decode.rawDecoder).toBe('candidate');
+  sc.adjustments.exposure = 1.5;
+  fake.renderProof.mockResolvedValue({});
+  await renderProof(recipe(), prepared.frame, catalog, ['render_proof'], 'srgb', 512, 5);
+  await exportFrame(recipe(), prepared.frame, catalog, ['export_frame']);
+  const proof = fake.renderProof.mock.calls[0]![0];
+  const real = fake.request.mock.calls[0]![1];
+  expect(proof.decode).toMatchObject({ raw_decoder: 'candidate' });
+  expect(real.adjustments.exposure).toBe(.75);
+  for (const field of ['source_path', 'stochastic_seed', 'params', 'decode', 'geometry', 'source_geometry',
+      'adjustments', 'long_edge', 'color_space', 'film_strength', 'scene_placement']) {
+    expect(proof[field]).toEqual(real[field]);
+  }
 });

@@ -34,7 +34,13 @@
 #include <cstdlib>
 #include <cstring>
 
+#ifdef __APPLE__
 #include <dispatch/dispatch.h>
+#else
+#include <atomic>
+#include <thread>
+#include <vector>
+#endif
 
 #include "pipeline.hpp"
 
@@ -100,9 +106,24 @@ void box(const std::vector<double>& in, std::vector<double>& out, uint32_t w, ui
 // 0.03 and ~600 of 631 at 0.093.
 template <class F>
 void for_each_line(uint32_t lines, F&& fn) {
+#ifdef __APPLE__
     struct Ctx { F* fn; } ctx{&fn};
     dispatch_apply_f(lines, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &ctx,
                      [](void* c, size_t line) { (*static_cast<Ctx*>(c)->fn)(uint32_t(line)); });
+#else
+    // The same contract over std::thread (engine/PORT_PLAN.md §3): a shared counter hands out whole
+    // lines, so each line is still written by one thread in the serial order -- bit-identical to
+    // the serial loop and to GCD.
+    const unsigned workers = std::max(1u, std::min(std::thread::hardware_concurrency(), lines));
+    if (workers <= 1) { for (uint32_t line = 0; line < lines; ++line) fn(line); return; }
+    std::atomic<uint32_t> next{0};
+    auto work = [&] { for (uint32_t line; (line = next.fetch_add(1)) < lines;) fn(line); };
+    std::vector<std::thread> pool;
+    pool.reserve(workers - 1);
+    for (unsigned t = 1; t < workers; ++t) pool.emplace_back(work);
+    work();
+    for (auto& th : pool) th.join();
+#endif
 }
 
 void gaussian(const std::vector<double>& in, std::vector<double>& out, uint32_t w, uint32_t h,
@@ -227,7 +248,7 @@ bool Pipeline::prepare_contrast_mask(const Image& cmy, std::string& error,
     // The self-guided base is research-only (RFC-024 §12.4, the user's
     // decision of 2026-09-24): at its fixed threshold it counted building
     // texture as edge and greyed the print like the per-pixel arm.
-    if (std::getenv("SPEKTRAFILM_MASK_GUIDED")) {
+    if (std::getenv("SPEKTRALAB_MASK_GUIDED")) {
         // He, Sun & Tang's guided filter, self-guided, on the grid. Two box
         // passes of radius r have a standard deviation of ~0.816 r, so r is
         // chosen to match the Gaussian's sigma at the same `scale`.
@@ -251,7 +272,7 @@ bool Pipeline::prepare_contrast_mask(const Image& cmy, std::string& error,
     // RFC-024 §9.1's pointwise comparator, for research only: `a = 1, b = 0`
     // makes the base every pixel's own `x`, i.e. the same curve with no
     // spatial structure. Not on the wire and not a product mode.
-    if (std::getenv("SPEKTRAFILM_MASK_POINTWISE")) {
+    if (std::getenv("SPEKTRALAB_MASK_POINTWISE")) {
         std::fill(a.begin(), a.end(), 1.0);
         b.assign(x.size(), 0.0);
     }
@@ -280,7 +301,7 @@ bool Pipeline::prepare_contrast_mask(const Image& cmy, std::string& error,
 
     // A research instrument, off unless asked for: the grid's `x`, the base at
     // the grid's own `x`, and the delta there, as three float32 planes.
-    if (const char* dump = std::getenv("SPEKTRAFILM_MASK_DUMP")) {
+    if (const char* dump = std::getenv("SPEKTRALAB_MASK_DUMP")) {
         if (FILE* f = std::fopen(dump, "wb")) {
             const uint32_t dims[2] = {gw, gh};
             std::fwrite(dims, sizeof dims, 1, f);

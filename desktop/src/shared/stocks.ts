@@ -16,6 +16,11 @@ export interface Stock {
   monochrome?: boolean;
   /** A film made with no anti-halation layer (its profile tags `antihalation: no`: CineStill 800T). */
   noAntihalationLayer?: boolean;
+  research?: boolean;
+  instant?: boolean;
+  researchNotes?: string[];
+  sourceURL?: string;
+  createdBy?: string;
 }
 
 export class StockCatalog {
@@ -35,6 +40,7 @@ export class StockCatalog {
   isPositive(id: string) {
     return this.stock(id)?.type === 'positive';
   }
+  isInstant(id: string) { return this.stock(id)?.instant === true; }
   isMonochrome(id: string) {
     return this.stock(id)?.monochrome === true;
   }
@@ -48,21 +54,27 @@ export class StockCatalog {
     return !f || !p || !!f.monochrome === !!p.monochrome;
   }
   /** Still first, then cine, as the Mac picker orders them; then by polarity. */
-  filmGroups(): { title: 'Positive' | 'Negative' | 'Black & White'; films: Stock[] }[] {
-    const ordered = [...this.films.filter((s) => s.use !== 'cine'), ...this.films.filter((s) => s.use === 'cine')];
+  filmGroups(): { title: 'Positive' | 'Negative' | 'Black & White' | 'Research'; films: Stock[] }[] {
+    const ordinary = this.films.filter(s => !s.research);
+    const ordered = [...ordinary.filter((s) => s.use !== 'cine'), ...ordinary.filter((s) => s.use === 'cine')];
     const groups: ReturnType<StockCatalog['filmGroups']> = [
       { title: 'Positive', films: ordered.filter((s) => s.type === 'positive') },
       { title: 'Negative', films: ordered.filter((s) => s.type !== 'positive' && !s.monochrome) },
     ];
     const mono = ordered.filter((s) => s.type !== 'positive' && s.monochrome);
     if (mono.length) groups.push({ title: 'Black & White', films: mono });
+    const studies = this.films.filter(s => s.research);
+    if (studies.length) groups.push({ title: 'Research', films: studies });
     return groups;
   }
-  paperGroups(): { title: 'Still' | 'Cine'; papers: Stock[] }[] {
-    return [
-      { title: 'Still', papers: this.papers.filter((s) => s.use !== 'cine') },
-      { title: 'Cine', papers: this.papers.filter((s) => s.use === 'cine') },
+  paperGroups(): { title: 'Still' | 'Cine' | 'Research'; papers: Stock[] }[] {
+    const groups: ReturnType<StockCatalog['paperGroups']> = [
+      { title: 'Still', papers: this.papers.filter((s) => !s.research && s.use !== 'cine') },
+      { title: 'Cine', papers: this.papers.filter((s) => !s.research && s.use === 'cine') },
     ];
+    const studies = this.papers.filter(s => s.research);
+    if (studies.length) groups.push({ title: 'Research', papers: studies });
+    return groups;
   }
   coverURL(id: string): string | null {
     const c = this.stock(id)?.cover;

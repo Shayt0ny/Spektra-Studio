@@ -13,6 +13,17 @@
 // rather than a transcription.
 #include "spk_common.h"
 
+// Copyright (C) 2026 shayt0ny: optional linear-light enlarger blur boundary.
+kernel void spk_enlarger_blur_io(device const float* x [[buffer(0)]],
+                                constant uint* meta [[buffer(1)]],
+                                device float* out [[buffer(2)]],
+                                uint3 pos [[thread_position_in_grid]]) {
+    uint i = pos.x;
+    if (i >= meta[0]) return;
+    out[i] = meta[1] == 0 ? exp2(x[i] * 3.321928094887362f)
+        : log(max(x[i], 1e-10f)) * 0.4342944819032518f;
+}
+
 // ``log10(fmax(x * c, 0) + 1e-10)`` -- the guard every log node uses;
 // ``c`` may be per channel.
 kernel void spk_log10_guarded(device const float* x [[buffer(0)]],
@@ -407,6 +418,21 @@ kernel void spk_edr(device const float* rgb [[buffer(0)]],
 // [32] chroma scale, [33..36] hue centre, half width, chroma lo/hi,
 // [37..39] Cineon white, codes per decade, max code, [40] the positive of
 // clear base (subtracted: the base is black), [41] Cineon's black offset.
+// DiVERE inversion in our calibrated printing-density basis. The original
+// Status M scanner matrix is deliberately not applied a second time.
+kernel void spk_divere_invert(device const float* density [[buffer(0)]],
+                              device const float* p [[buffer(1)]],
+                              device const uint* n [[buffer(2)]],
+                              device float* out [[buffer(3)]],
+                              uint3 tid [[thread_position_in_grid]]) {
+    const uint i = tid.x;
+    if (i >= n[0]) return;
+    const float3 d(density[3*i], density[3*i+1], density[3*i+2]);
+    const float3 positive = pow(float3(10.0f), p[10] + (d - p[10]) * p[9] - p[11] + float3(p[12],p[13],p[14]));
+    for (uint c=0; c<3; ++c)
+        out[3*i+c] = positive.x*p[c] + positive.y*p[3+c] + positive.z*p[6+c];
+}
+
 kernel void spk_di_encode(device const float* y [[buffer(0)]],
                           device const float* p [[buffer(1)]],
                           device const uint* n [[buffer(2)]],

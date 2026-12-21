@@ -1,0 +1,4 @@
+.photo-selection-flag { font-size:11px; margin-right:4px; color:#ddd; }
+.photo-selection-flag.is-reject { color:#f2a39a; }
+.photo-selection-flag.is-keep { color:#b5d8b5; }
+.filmstrip-flag-filter { width:38px; flex:0 0 38px; align-self:center; background:var(--well,#191919); color:inherit; border:1px solid #555; border-radius:4px; }

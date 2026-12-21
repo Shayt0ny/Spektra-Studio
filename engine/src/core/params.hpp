@@ -30,6 +30,7 @@
 namespace spk {
 
 struct GrainParams {
+    std::string model = "standard"; // compatibility field; only the established model is supported
     bool active = true;
     bool sublayers_active = true;
     double particle_area_um2 = 0.2;
@@ -167,6 +168,8 @@ struct DiffusionFilterParams {
 };
 
 struct PrintCurvesMorphParams {
+    // The two public controls derive active at apply_delta. Their defaults
+    // preserve the exact inactive table; measured ProfileData stays immutable.
     bool active = false;
     double gamma_factor = 1.0;
     double gamma_factor_fast = 1.0, gamma_factor_slow = 1.0;
@@ -183,6 +186,7 @@ struct PrintCurvesMorphParams {
 // per stock and format and needs no seed.
 struct OverscanParams {
     bool active = false;
+    bool follow_crop = false;       // desktop custom gate around the chosen crop
     std::string format = "135";      // 135 | 135_half | 120_645 | 120_6x6 | 120_6x7 | 120_6x8 | 120_6x9
     std::string mode = "strip";      // strip (the whole film width) | filed (a sliver of rebate)
     int camera_seed = 1;
@@ -213,6 +217,17 @@ struct OverscanParams {
     // pictures, the second starting one advance (19.00 mm) along the film,
     // and the gate is exposed twice on one strip.
     bool pair = false;
+    // API-SPEC §21.3 (2026-11-09): the holes a 120 film carries.
+    // `none` (every 120 format as before) | `ks65`: 65 mm motion-picture film
+    // slit to 120, whose KS perforations survive about 0.98 mm from the new
+    // edges and bite into the 56 mm gate. 120 formats only; 135 formats refuse
+    // anything but `none`. Hole phase: the frame seed's; the slitter's offset:
+    // the camera's.
+    std::string perforation = "none";
+    // API-SPEC §21.4: the lens's cos^4 falloff inside the gate,
+    // times this (1 = cos^4 for the format's lens). Picture only: never fog,
+    // leaks or the edge print. 0 = off, byte for byte.
+    double falloff = 0.0;
 };
 
 // RFC-031: the date back, exposed onto the negative from behind. 135 only by
@@ -227,7 +242,10 @@ struct DateImprintParams {
     // `text` there alone, as before.
     std::string data_text;
     std::string placement = "frame";
-    double exposure_ev = 3.5;        // red-layer exposure above 18 % grey (RFC-031 §3.3)
+    // 5.5 since 2026-11-11 (was 3.5; 2026-11-10): with the camera
+    // imprint's base-scatter glow (API-SPEC §21.2) 3.5 leaves the marks dim
+    // and soft; 5.5 gives the owner's MZ-S strip's core and rim hues on Gold 200.
+    double exposure_ev = 5.5;        // red-layer exposure above 18 % grey (RFC-031 §3.3)
     // RFC-031 §8 (2026-10-01): three faces of one mechanism. lcd = seven
     // segments, slanted; dots = a dot-matrix date, upright; data = shooting
     // data in a 5x7 face between frames (135) or in the margin (645).
@@ -236,6 +254,34 @@ struct DateImprintParams {
     std::string corner = "br";       // frame placement: br | bl | tr | tl, in the film's frame (the camera held level)
     double inset_x = 3.0;            // mm from the gate's side to the text (frame placement)
     double inset_y = 2.4;            // mm from the gate's top/bottom to the text (frame placement)
+    // API-SPEC §21.2 (2026-11-09): where `data_text` goes. `gap` =
+    // between frames, as before, byte for byte | `perfs` = the Pentax MZ-S
+    // line: one `|`-separated field per gap between perforations on the top rebate.
+    std::string data_placement = "gap";
+    // The roll's leader block (MZ-S, before frame 1), `|`-separated, drawn
+    // only when `overscan.frame_number` is 1 and `data_placement` is `perfs`.
+    std::string data_leader;
+};
+
+// API-SPEC §21.1 (2026-11-09): light that reaches the film without
+// passing the lens -- a worn seal, an opened back, the 120 window. Exposure
+// added on the film in the overscan node, before halation; its colour comes
+// from the film's own sensitivity to light through the base (rear) and on the
+// emulsion (front). Works with the film edge on or off. `kind = off` is
+// structural: nothing is added and no new light is computed.
+struct LeakParams {
+    // off | auto | band | wash | spot. spot: every format since 2026-11-15 (120 only before). The edge
+    // burn was `edge` here on 2026-11-15; since 2026-11-16 it is `edge` below, beside the kind.
+    std::string kind = "off";
+    double amount = 1.0;             // 0..4, on overscan.fog's scale
+    double rate = 1.0;               // 0..1, the chance this frame shows the camera's leak
+    double front = -1.0;             // -1 = the camera seed's; 0..1 = the core's share of front light
+    // API-SPEC §21.8 (2026-11-15): 0 = the leak's draws are the camera's and the frame's, as before;
+    // non-zero seeds both leak streams (camera 21, frame 22) from it, and nothing else in the render moves.
+    int seed = 0;
+    // API-SPEC §21.9 (2026-11-16): the edge burn's strength, 0..4 on `amount`'s scale; 0 = none. Its own,
+    // beside the kind's: a frame can have a band and the edge burn, each at its strength.
+    double edge = 0.0;
 };
 
 struct FilmRenderParams {
@@ -246,6 +292,7 @@ struct FilmRenderParams {
     GlareParams glare;
     OverscanParams overscan;
     DateImprintParams date_imprint;
+    LeakParams leak;
 };
 
 // RFC-024: the virtual contrast mask, a neutral spatial gain on the
@@ -272,7 +319,7 @@ struct ContrastMaskParams {
     /// The base extractor, by name. Only "gaussian" (the classic unsharp mask)
     /// is a product scheme: the self-guided filter behaved like the per-pixel
     /// arm at its fixed threshold (RFC-024 §12.4), so it is reachable only
-    /// through `SPEKTRAFILM_MASK_GUIDED` for research.
+    /// through `SPEKTRALAB_MASK_GUIDED` for research.
     std::string scheme = "gaussian";
 };
 
@@ -316,8 +363,44 @@ struct SceneLatitudeParams {
 bool is_known_scene_latitude_norm(const std::string& norm);
 bool is_known_camera_filter(const std::string& name);
 
+// The Decode curve (API-SPEC §17): a tone curve the host draws on the scene
+// before the film, as a table. **The axis is stops about the metered mid-grey**,
+// as Scene Latitude's is: the unit square's 0…1 is −kSceneCurveStops…
+// +kSceneCurveStops on both axes, so the curve's centre is mid-grey and its
+// identity is the diagonal. Five rows of `n` samples, in the order the host's
+// Edit curve keeps them -- rgb, luma, r, g, b -- each row the curve at i/(n−1),
+// in 0…1. Applied luma first (a gain on Y, hue kept), then rgb on each channel,
+// then each channel's own, as the Layer 2 pass orders them. "" = off.
+constexpr double kSceneCurveStops = 8.0;
+constexpr size_t kSceneCurveRows = 5;
+/// Parses the wire's text -- `5n` comma-separated numbers in 0…1, n ≥ 2 --
+/// into `table` (row-major) and `n`. "" parses to an empty table.
+bool parse_scene_curve(const std::string& text, std::vector<float>& table, size_t& n, std::string& error);
+
+// API-SPEC §21.6 (2026-11-09): the lens's character, a pass on
+// the source before the film chain (`lens.cpp`), so the rebate, edge print,
+// fog, leaks and date never pass it. Sizes are micrometres on the film at the
+// frame's corner (h = 1: distance from the source frame's centre over its
+// half-diagonal). `active = false` is structural.
+struct LensAberrationParams {
+    bool active = false;
+    double field_curvature_um = 0.0;   // 0..120: isotropic sigma at h = 1
+    double astigmatism_um = 0.0;       // -120..120: extra sigma, tangential (> 0) or radial (< 0), at h = 1
+    double field_exponent = 2.0;       // 1..4: sigma ~ h^p
+    double sharp_radius = 0.0;         // 0..0.8: h below which nothing blurs (smooth knee)
+    double coma_um = 0.0;              // -150..150: the comet's length at h = 1; sign = outward / inward
+    double spherical_amount = 0.0;     // 0..0.6: the glow's share of the light
+    double spherical_um = 60.0;        // 10..400: the glow's radius
+    double lateral_ca_r = 0.0;         // -3..3: red's radial scale against green at h = 1, in thousandths
+    double lateral_ca_b = 0.0;         // -3..3: the same for blue
+    double loca_um = 0.0;              // 0..30: sigma of the defocused channels
+    std::string loca_sign = "purple";  // purple (R and B soft) | green (G soft)
+    double loca_highlight_gate = 1.0;  // 0 = everywhere, 1 = on highlight edges only
+};
+
 struct CameraParams {
     double exposure_compensation_ev = 0.0;
+    double exposure_baseline_ev = 0.0;
     bool auto_exposure = true;
     /// Which exposure intent the meter follows (RFC-015 §2.3). The default is
     /// the reference's own, and it stays: three of the seven names are the
@@ -333,7 +416,23 @@ struct CameraParams {
     /// The filter factor is given (18 % grey keeps its exposure). Native only.
     std::string filter;
     DiffusionFilterParams diffusion_filter;
+    // Independent neutral optical scatter. The legacy named diffusion family
+    // above is still unsupported; this generic PSF is not a brand calibration.
+    bool optical_diffusion_active = false;
+    double optical_diffusion_strength = 0.25;
+    LensAberrationParams lens_aberrations;
     SceneLatitudeParams scene_latitude;
+    /// The Decode curve's table, as the wire carries it (`parse_scene_curve`).
+    /// Native only; "" = off, and the node is not dispatched.
+    std::string scene_curve;
+    /// RFC-052 §6.4: the stamp of the scene layers this develop is of -- the
+    /// name the host gave `spk_set_scene_layers` for the planes and gains the
+    /// session holds. The planes travel by that call, the stamp by the wire, so
+    /// a render whose stamp is not the held set's is refused (both named)
+    /// rather than developed on the masks of the stroke before. Native only;
+    /// "" = no layers, and the node is not dispatched.
+    std::string scene_layers;
+    std::string scene_watermarks;
 };
 
 struct EnlargerParams {
@@ -348,6 +447,8 @@ struct EnlargerParams {
     // what its ends mean here; the wire's own range stays the oracle's.
     double filter_shift_scale = 1.0;
     double y_filter_neutral = 55.0, m_filter_neutral = 65.0, c_filter_neutral = 0.0;
+    // Optional enlarger defocus: Gaussian sigma in full-output pixels,
+    // scaled for live tiers, applied in linear paper exposure before development.
     double lens_blur = 0.0;
     DiffusionFilterParams diffusion_filter;
     double preflash_exposure = 0.0;
@@ -357,8 +458,7 @@ struct EnlargerParams {
 struct ScannerParams {
     /// **Pixels**, and it stays that way here: `scanner_lens_blur` is on the
     /// wire (range 0…20, print layer), so its unit is the contract's to
-    /// change, not this file's. The app never sends it, so nothing in the
-    /// product moves either way. See the note on the pixel-unit item.
+    /// change, not this file's. Windows exposes it under Print Effects.
     double lens_blur = 0.0;
     bool white_correction = false, black_correction = false;
     double white_level = 0.98, black_level = 0.01;
@@ -432,10 +532,30 @@ struct IOParams {
     /// own neutral curve, and written as Cineon-style log. It replaces the
     /// paper exactly as `scan_film` does, and `scan_film` wins if both are set.
     /// Ignored for a positive film, which has no mask and no paper.
+    bool negative_hue_active = false;
+    bool minilab_active = false; // Explicit alternate print transform; old recipes retain optical printing.
     bool digital_intermediate = false;
     /// RFC-028 §10: the optional blue-sector correction of the DI's colour
     /// step. Off by default, by the user's decision of 2026-09-29.
     bool digital_intermediate_blue_compensation = false;
+    // Opt-in 5219 scan experiment. Input illuminant describes a reconstruction
+    // from already white-balanced RGB, not the RGB colourspace's white point.
+    bool divere_inversion = false;
+    std::string film_input_illuminant = "balanced"; // balanced | T | D65
+    double divere_density_gamma = 1.0 / 0.6;
+    /// `scan_hdr` (2026-11-06; `core/scan_hdr.hpp`): a
+    /// slide scanned with each dye layer's shoulder moved above its own knee
+    /// and the layer lifted inside the scan, so its clear base lands at
+    /// `scan_hdr_headroom` x today's. 0 (or anything up to 1) is today's scan,
+    /// byte for byte. Only a positive film scanned (`scan_film`) has it;
+    /// anything else ignores it.
+    double scan_hdr_headroom = 0.0;
+    /// The SDR rendition: the clear base at the page's white (0.98), the
+    /// headroom `0.98 / Y_white` -- the study's H_sdr. Wins over the headroom.
+    bool scan_hdr_stretch = false;
+    /// The scan's gain, so an HDR rendition above white fits within the
+    /// output (1 / H for H's rendition); 1 is today's.
+    double scan_hdr_output_scale = 1.0;
     /// The long edge of the `live` tier, i.e. the size every interactive edit
     /// renders at — the app's **preview resolution**, and a user setting.
     /// `engine.cpp` resolves the `live` row of its tier table from here, so
@@ -478,6 +598,12 @@ struct SettingsParams {
     // invalidate a cached negative or a tier. They are `live` in the schema for
     // that reason -- written straight onto the running pipeline, read by the
     // next render, and no rebuild for a change that cannot move a pixel.
+    /// The film's grain realisation (`grain_seed`): 0 draws a
+    /// fresh one each render (today's); any other value is that realisation,
+    /// so two renders of one frame -- a slide's SDR and HDR renditions
+    /// (`scan_hdr`) -- carry the same grain.
+    int film_seed = 0;
+
     bool striped = false;              ///< run the striped executor at all
     int strip_rows = 0;                ///< 0 = let `choose_strip_height` decide
     int strip_budget_bytes = 0;        ///< accepted, recorded, varies nothing yet (§7)

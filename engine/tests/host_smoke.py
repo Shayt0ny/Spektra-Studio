@@ -92,10 +92,12 @@ def write_png(path, w, h):
     open(path, "wb").write(data)
 
 
-def write_tiff16(path, w, h):
+def write_tiff16(path, w, h, pix=None):
     """Uncompressed 16-bit RGB, untagged -> the host must read it as linear ProPhoto."""
-    pix = b"".join(struct.pack("<HHH", int(65535 * x / (w - 1)) // 4, int(65535 * y / (h - 1)) // 4, 8000)
-                   for y in range(h) for x in range(w))
+    if pix is None:
+        pix = b"".join(struct.pack("<HHH", int(65535 * x / (w - 1)) // 4, int(65535 * y / (h - 1)) // 4, 8000)
+                       for y in range(h) for x in range(w))
+    assert len(pix) == w * h * 6
     entries = [(256, 4, 1, w), (257, 4, 1, h), (258, 3, 3, None), (259, 3, 1, 1), (262, 3, 1, 2),
                (273, 4, 1, None), (277, 3, 1, 3), (278, 4, 1, h), (279, 4, 1, len(pix))]
     ifd_at = 8

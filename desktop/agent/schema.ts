@@ -4,6 +4,10 @@ import { newSidecar, type Sidecar } from '../src/shared/sidecar';
 import { EFFECT_RANGES, EXPOSURE_METHODS, FILM_FRAMES, FILM_EDGE_FORMATS } from '../src/shared/params';
 import { WB_MODES } from '../src/shared/whiteBalance';
 import type { StockCatalog } from '../src/shared/stocks';
+import {EXTENSION_FIELDS,EXTENSION_ENUMS} from '../src/shared/upstreamFeatures';
+import {decodeWatermarks} from '../src/shared/watermarks';
+import {decodeLocalMasks} from '../src/shared/localMasks';
+import { decodeCreativeLut } from '../src/shared/creativeLut';
 export class Refused extends Error { readonly refused = true; }
 export type Document = Pick<Sidecar, 'params'|'adjustments'|'geometry'|'decode'>;
 export interface Field { path: string; type: string; min?: number; max?: number; enum?: readonly string[]; readOnly?: string; doc: string }
@@ -14,8 +18,10 @@ export function fields(catalog: StockCatalog): Field[] {
   const numbers=(prefix:string,entries:Record<string,readonly number[]>)=>Object.entries(entries).forEach(([key,r])=>add(`${prefix}.${key}`,'number',r));
   const bools=(prefix:string,keys:string)=>keys.split(' ').forEach(k=>add(`${prefix}.${k}`,'boolean'));
   add('params.filmStock','string',undefined,catalog.films.map(s=>s.id));add('params.printStock','string',undefined,catalog.papers.map(s=>s.id));
-  numbers('params',{exposureCompensationEV:[-4,4],sideLengthMM:[1,500],printBrightnessStops:[-3,3],yFilterShift:[-1,1],mFilterShift:[-1,1],preflashExposure:[0,.03]});
-  bools('params','autoExposure grainActive halationActive glareActive scanFilm digitalIntermediate extendedDynamicRange printEffects');
+  numbers('params',{exposureCompensationEV:[-4,4],sideLengthMM:[1,500],printBrightnessStops:[-3,3],yFilterShift:[-1,1],mFilterShift:[-1,1],preflashExposure:[0,.1]});
+  bools('params','autoExposure grainActive halationActive glareActive scanFilm digitalIntermediate divereInversion extendedDynamicRange printEffects');
+  add('params.filmInputIlluminant','string',undefined,['balanced','T','D65']);
+  numbers('params',{divereDensityGamma:[.5,3]});
   add('params.autoExposureMethod','string',undefined,EXPOSURE_METHODS);add('params.filmFrame','string',undefined,[...FILM_FRAMES.map(f=>f.id),'Custom']);add('params.filmSide','string',undefined,['short','long']);
   numbers('params.effects',EFFECT_RANGES);bools('params.effects','grainLayered antihalationRemoved couplersActive');
   bools('params.filmEdge','active');add('params.filmEdge.format','string',undefined,FILM_EDGE_FORMATS);
@@ -25,7 +31,14 @@ export function fields(catalog: StockCatalog): Field[] {
   bools('params.dateBack','active withData');
   for(const [key,values] of Object.entries({face:['lcd','dots','data'],order:['us','japan'],placement:['frame','rebate'],corner:['tl','tr','bl','br']}))add(`params.dateBack.${key}`,'string',undefined,values);
   numbers('params.dateBack',{insetXMM:[0,30],insetYMM:[0,30],size:[.4,3],brightnessEV:[-2,8]});
-  bools('adjustments','enabled');numbers('adjustments',{temperature:[-100,100],tint:[-100,100],exposure:[-3,3],contrast:[-50,50],brightness:[-50,50],saturation:[-100,100],highlights:[-100,100],shadows:[-100,100],blackPoint:[0,50],whitePoint:[0,50]});
+  bools('adjustments','enabled');numbers('adjustments',{temperature:[-100,100],tint:[-100,100],exposure:[-5,5],contrast:[-100,100],brightness:[-50,50],saturation:[-100,100],vibrance:[-100,100],highlights:[-100,100],shadows:[-100,100],blackPoint:[-100,100],whitePoint:[-100,100]});
+  bools('adjustments.castRemoval','enabled');numbers('adjustments.castRemoval',{amount:[0,100],red:[-.3,.3],green:[-.3,.3],blue:[-.3,.3]});
+  add('adjustments.creativeLut','creativeLut');
+  add('adjustments.watermarks','watermarks');add('params.sceneWatermarks','watermarks');
+  add('adjustments.localMasks','localMasks');add('params.sceneMasks','localMasks');
+  for(const c of ['rgb','luma','red','green','blue'])add(`params.sceneCurves.${c}.points`,'points');
+  for(const f of EXTENSION_FIELDS)add(`params.extensions.${f.name}`,f.type==='int'?'integer':typeof f.default,f.range??(typeof f.default==='number'?[-1e10,1e10]:undefined),EXTENSION_ENUMS[f.name]);
+  bools('decode','temperatureAsShot tintAsShot');
   numbers('adjustments.vignette',{amount:[-100,100],midpoint:[0,100]});
   for(const c of ['rgb','luma','red','green','blue'])add(`adjustments.curves.${c}.points`,'points');
   for(const z of ['master','shadows','midtones','highlights'])numbers(`adjustments.colorBalance.${z}`,{hue:[0,360],saturation:[0,1],luminance:[-1,1]});
@@ -49,7 +62,13 @@ export function validate(patch:unknown,catalog:StockCatalog):string[] {
   function walk(v:unknown,path:string) {
     const f=map.get(path);if(!f){if(!branches.has(path)||!object(v))throw new Refused(`${path} is not an editable field or object.`);for(const[k,x]of Object.entries(v))walk(x,`${path}.${k}`);return;}
     if(f.readOnly)throw new Refused(`${path} is read-only: ${f.readOnly}`);
-    if(f.type==='points'){
+    if(f.type==='watermarks'){
+      try{decodeWatermarks(v);}catch(e){throw new Refused(String(e));}
+    }else if(f.type==='localMasks'){
+      try{decodeLocalMasks(v);}catch(e){throw new Refused(String(e));}
+    }else if(f.type==='creativeLut'){
+      try { decodeCreativeLut(v); } catch { throw new Refused('creativeLut must be a portable display-sRGB 1D (2..4096) or 3D (2..33) LUT with amount 0..100.'); }
+    }else if(f.type==='points'){
       if(!Array.isArray(v)||v.length<2||v.length>256||v.some(p=>!Array.isArray(p)||p.length!==2||p.some(x=>typeof x!=='number'||!Number.isFinite(x)||x<0||x>1))||v[0][0]!==0||v.at(-1)[0]!==1||v.some((p,i)=>i>0&&p[0]<=v[i-1][0]))throw new Refused(`${path} needs 2–256 ascending [x,y] points within 0..1, starting 0 ending 1.`);
     }else if(f.type==='number'||f.type==='integer'){
       if(typeof v!=='number'||!Number.isFinite(v)||(f.type==='integer'&&!Number.isInteger(v))||v<f.min!||v>f.max!)throw new Refused(`${path} must be ${f.type} in ${f.min}..${f.max}.`);

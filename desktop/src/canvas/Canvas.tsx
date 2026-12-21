@@ -49,14 +49,15 @@ import {
   noteTextureLimit,
   notePreviewDrawn,
   pickNeutralAt,
+  pickCastNeutralAt,
   sessionStore,
   setComparePosition,
   setGeometry,
-  setOriginal,
   setView,
   useSession,
 } from '../state/session';
 import { HistogramOverlay, histogramOf, type Histogram } from './histogram';
+import { publishHistogram, useHistogramTools } from './histogramTools';
 import { publishOutput } from './output';
 import { useI18n } from '../i18n';
 import { useSettings } from '../state/settings';
@@ -65,9 +66,14 @@ import { inTauri } from '../host/transport';
 import { onFrameDrop } from '../windows/frameDrag';
 import { clampZoom } from './zoom';
 import { recoveryTextureLimit } from './displayUpload';
+import {WatermarkOverlay} from './WatermarkOverlay';
+import { LocalMaskOverlay } from './LocalMaskOverlay';
 import { platform } from '../platform';
+import { instantKind } from '@shared/instantPaper';
 
-const SURROUND = 0x5f / 255;
+// Display-only neutral graphite outside the photograph. Output readback uses
+// its own zero surround; this value never enters photo or export pixels.
+const SURROUND = 0x19 / 255;
 
 export interface Layout {
   viewport: { width: number; height: number };
@@ -119,9 +125,11 @@ export function Canvas() {
   const recoveryLimit = useRef<number | null>(null);
   const displayLosses = useRef(0);
   const [histogram, setHistogram] = useState<Histogram | null>(null);
+  const clipping = useHistogramTools(s => s.clipping);
   const [straightenLine, setStraightenLine] = useState<{ from: Point; to: Point } | null>(null);
   const [pairMenu, setPairMenu] = useState<{ x: number; y: number; side: PairSide } | null>(null);
   const uploaded = useRef({ print: null as unknown, original: null as unknown });
+  const latestDraw=useRef<DrawState|null>(null);
 
   const imageVersion = useSession((s) => s.imageVersion);
   const geometry = useSession((s) => s.sidecar.geometry);
@@ -135,6 +143,7 @@ export function Canvas() {
   const comparing = useSession((s) => s.comparing);
   const comparePosition = useSession((s) => s.comparePosition);
   const showingOriginal = useSession((s) => s.showingOriginal);
+  const rawEditing = useSession((s) => s.rawEditing);
   const badge = useSession((s) => s.badge);
   const developing = useSession((s) => s.developing);
   const lastError = useSession((s) => s.lastError);
@@ -149,8 +158,9 @@ export function Canvas() {
   const pair = useSession((s) => s.pair), pairLayer = useSession((s) => s.pairLayer), pairPlacing = useSession((s) => s.pairPlacing), pairInfo = useSession((s) => s.pairInfo);
   const pairGates = showingOriginal && pair ? pairRects(pair) : pairCanvasRects();
   const framing = cropping && geometryInNegative(params, gate, noFilm);
-  const filmCanvas = !originalFallback && !cropping && !showingOriginal && !!sourceGeometryFor(params, geometry, gate, noFilm);
-  const canvasGeometry = originalFallback ? GEOMETRY_DEFAULT : filmCanvas ? canvasGeometryFor(params, geometry, gate, noFilm) : geometry;
+  const instantCanvas = !noFilm && !!instantKind(params.filmStock) && !rawEditing && !originalFallback && !cropping && !showingOriginal;
+  const filmCanvas = !originalFallback && !cropping && !showingOriginal && (instantCanvas || !!sourceGeometryFor(params, geometry, gate, noFilm));
+  const canvasGeometry = rawEditing || originalFallback || instantCanvas ? GEOMETRY_DEFAULT : filmCanvas ? canvasGeometryFor(params, geometry, gate, noFilm) : geometry;
 
   useEffect(() => {
     const c = canvas.current;
@@ -244,7 +254,7 @@ export function Canvas() {
     return () => ro.disconnect();
   }, []);
 
-  const native = originalFallback ? (frameImages.original!.nativeSize ?? { width: frameImages.original!.width, height: frameImages.original!.height })
+  const native = rawEditing ? nativeSize : originalFallback ? (frameImages.original!.nativeSize ?? { width: frameImages.original!.width, height: frameImages.original!.height })
     : (filmCanvas ? frameImages.print?.nativeSize : nativeSize) ?? (frameImages.print ? { width: frameImages.print.width, height: frameImages.print.height } : null);
   const layout =
     native && size.width > 0
@@ -312,17 +322,22 @@ export function Canvas() {
       compare: originalFallback || framing || showingOriginal ? 2 : comparing ? 1 : 0,
       split: comparePosition,
       surround: SURROUND,
+      clipping,
     };
-    r.draw(state);
-    notePreviewDrawn();
-  }, [glVersion, imageVersion, displaySpace, layout?.zoom, layout?.offset.x, layout?.offset.y, size, geometry, adjustments, cropping, framing, comparing, comparePosition, showingOriginal, originalFallback, layout]);
+    latestDraw.current=state;r.draw(state);
+    notePreviewDrawn({ imageVersion, print: frameImages.print, original: frameImages.original, compare: state.compare });
+  }, [glVersion, imageVersion, displaySpace, layout?.zoom, layout?.offset.x, layout?.offset.y, size, geometry, adjustments, cropping, framing, comparing, comparePosition, showingOriginal, originalFallback, layout, clipping]);
 
   // The output, small: navigator and histogram (the canvas's frame, trap 33).
   useEffect(() => {
+    // A worker may finish after another edit, Original toggle, or frame close.
+    // Cleanup invalidates even work already submitted before the debounce.
+    let cancelled = false;
     const r = gl.current;
     if (!r || !native || (!frameImages.print && !originalFallback)) {
       publishOutput(null);
       setHistogram(null);
+      publishHistogram(null);
       return;
     }
     const t = setTimeout(() => {
@@ -341,34 +356,22 @@ export function Canvas() {
         editingCrop: null,
         sourceSize: native,
         adjustments,
-        compare: originalFallback || framing ? 2 : 0,
-        split: 0.5,
+        compare: rawEditing || originalFallback || framing || showingOriginal ? 2 : comparing ? 1 : 0,
+        split: comparePosition,
         surround: SURROUND,
       };
       if (!ensureUploaded(r)) return;
       const px = r.renderOutput(state, w, h);
       publishOutput(px ? { width: w, height: h, data: px, colorSpace: r.displaySpace } : null);
-      if (px) void histogramOf(px).then(setHistogram);
-      else setHistogram(null);
+      if (px) void histogramOf(px).then((h) => { if (!cancelled) { setHistogram(h); publishHistogram(h, px, r.displaySpace); } });
+      else { setHistogram(null); publishHistogram(null); }
       // `renderOutput` leaves the default framebuffer bound but the canvas
       // must be redrawn with its own viewport.
-      if (layout)
-        r.draw({
-          viewport: layout.viewport,
-          offset: layout.offset,
-          outSize: layout.outSize,
-          display: layout.display,
-          editingCrop: cropping ? geometry : null,
-          sourceSize: layout.native,
-          adjustments,
-          compare: originalFallback || framing || showingOriginal ? 2 : comparing ? 1 : 0,
-          split: comparePosition,
-          surround: SURROUND,
-        });
+      if (latestDraw.current)r.draw(latestDraw.current);
     }, 60);
-    return () => clearTimeout(t);
+    return () => { cancelled = true; clearTimeout(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [glVersion, imageVersion, displaySpace, geometry, adjustments, native?.width, native?.height, exportOpen, framing, filmCanvas]);
+  }, [glVersion, imageVersion, displaySpace, geometry, adjustments, native?.width, native?.height, exportOpen, framing, filmCanvas, rawEditing, showingOriginal, comparing, comparePosition, originalFallback, selection]);
 
   // ---- pointer
   const drag = useRef<
@@ -405,9 +408,10 @@ export function Canvas() {
   const onPointerDown = (e: React.PointerEvent) => {
     if (!layout || batch) return;
     setPairMenu(null);
-    if (tool === 'neutral' && e.button === 0) {
+    if(e.button===2)return;
+    if ((tool === 'neutral'||tool==='castNeutral') && e.button === 0) {
       const p = toSource(e.clientX, e.clientY);
-      if (p && p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1) void pickNeutralAt(p.x, p.y);
+      if (p && p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1) void (tool==='castNeutral'?pickCastNeutralAt:pickNeutralAt)(p.x, p.y);
       return;
     }
     (e.target as Element).setPointerCapture?.(e.pointerId);
@@ -521,26 +525,7 @@ export function Canvas() {
     setView({ fit: false, zoom, cx, cy });
   };
 
-  // Space held: the original (one draw).
-  useEffect(() => {
-    const down = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && !e.repeat && !isTyping(e.target)) {
-        e.preventDefault();
-        setOriginal(true);
-      }
-    };
-    const up = (e: KeyboardEvent) => {
-      if (e.code === 'Space') setOriginal(false);
-    };
-    window.addEventListener('keydown', down);
-    window.addEventListener('keyup', up);
-    return () => {
-      window.removeEventListener('keydown', down);
-      window.removeEventListener('keyup', up);
-    };
-  }, []);
-
-  const cursor = cropping || tool === 'neutral' ? 'crosshair' : tool === 'hand' || pairPlacing ? 'grab' : 'default';
+  const cursor = cropping || tool === 'neutral'||tool==='castNeutral' ? 'crosshair' : tool === 'hand' || pairPlacing ? 'grab' : 'default';
   const css = (v: number) => v / size.dpr;
   const textureLimited = maxTextureSize !== null && layout && !view.fit && !cropping && view.zoom >= 1
     && Math.max(layout.out.width, layout.out.height) > maxTextureSize;
@@ -565,6 +550,8 @@ export function Canvas() {
       data-testid="canvas"
     >
       <canvas key={canvasGeneration} ref={canvas} className="canvas-gl" />
+      {layout&&!cropping&&!showingOriginal&&!comparing&&<WatermarkOverlay layout={layout} dpr={size.dpr}/>}
+      {layout&&!cropping&&!showingOriginal&&!comparing&&<LocalMaskOverlay layout={layout} dpr={size.dpr}/>}
       {pair && pairGates && layout && <svg className="crop-overlay" width="100%" height="100%" data-testid="pair-overlay">
         {PAIR_SIDES.map((side) => {
           const r = pairGates[side], x = css(layout.offset.x + r.x * layout.outSize.width), y = css(layout.offset.y + r.y * layout.outSize.height);
@@ -620,12 +607,12 @@ export function Canvas() {
           {tz(`Display detail is limited to ${maxTextureSize} pixels. Export keeps the chosen resolution.`,
             `当前显示最多 ${maxTextureSize} 像素；导出仍使用所选分辨率。`)}
         </span>}
-        {originalFallback && selection && <span className="tier-badge preview" data-testid="camera-preview-badge">
+        {originalFallback && !rawEditing && selection && <span className="tier-badge preview" data-testid="camera-preview-badge">
           {developing ? tz('Camera preview · loading film effect', '原图预览 · 正在加载胶片效果')
             : lastError ? tz('Camera preview · film effect failed to load', '原图预览 · 胶片效果加载失败')
               : tz('Camera preview', '原图预览')}
         </span>}
-        {!originalFallback && badge && selection && (
+        {(!originalFallback || rawEditing) && badge && selection && (
           <span className={'tier-badge ' + badge} data-testid="tier-badge" title={badge === 'full' ? tz('Rendered from the full-resolution source; display detail follows zoom', '已完成原尺寸渲染；显示精细度随缩放调整') : tz('Preview resolution — the frame’s own is on its way', '预览分辨率——全尺寸正在渲染')}>
             {badge === 'full' ? 'full' : 'preview'}
           </span>
@@ -633,18 +620,6 @@ export function Canvas() {
       </div>
     </div>
   );
-}
-
-export function isTyping(t: EventTarget | null): boolean {
-  const el = t as HTMLElement | null;
-  if (!el || !el.tagName) return false;
-  if (el.isContentEditable) return true;
-  if (el.tagName === 'TEXTAREA') return true;
-  if (el.tagName === 'INPUT') {
-    const type = (el as HTMLInputElement).type;
-    return !['checkbox', 'radio', 'button', 'range', 'submit'].includes(type);
-  }
-  return false;
 }
 
 function CropOverlay({ layout, geometry, dpr, line }: { layout: Layout; geometry: Geometry; dpr: number; line: { from: Point; to: Point } | null }) {

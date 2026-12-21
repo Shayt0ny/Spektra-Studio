@@ -18,7 +18,7 @@ import type { Adjustments } from '../src/shared/adjustments.ts';
 import type { Geometry } from '../src/shared/geometry.ts';
 import { GEOMETRY_DEFAULT, outputSize } from '../src/shared/geometry.ts';
 import { decodePair, sourcePairLayout, type HalfFramePair } from '../src/shared/pair.ts';
-import type { PairInfo } from '../src/shared/protocol.ts';
+import type { PairInfo, CameraExposureReferenceResult } from '../src/shared/protocol.ts';
 
 export interface MockRequest {
   id: number;
@@ -44,6 +44,8 @@ export interface MockOptions {
   renderDelayMs?: number;
   /** Paths `probe`/`open` treat as missing (tests). */
   missing?: (path: string) => boolean;
+  /** Explicit synthetic measurement fixture; never claims real camera data. */
+  cameraExposureReference?: CameraExposureReferenceResult;
 }
 
 type Value = number | boolean | string;
@@ -67,6 +69,8 @@ const DEFAULTS: Record<string, Value> = {
   auto_exposure_method: 'center_weighted',
   film_format_mm: 36,
   print_exposure: 1,
+  print_contrast: 1,
+  developer_exhaustion: 0,
   filter_shift_scale: 1,
   grain_active: true,
   grain_sublayers_active: true,
@@ -152,8 +156,9 @@ interface Session {
 /** What `hello.methods` lists: every method `dispatch` answers. */
 const METHODS = [
   'hello', 'ping', 'shutdown', 'cancel', 'params_schema', 'print_lut_catalog', 'memory_report', 'probe', 'thumbnail',
-  'open', 'open_pair', 'update_pair', 'redecode', 'close', 'set_params', 'get_params', 'solve', 'render', 'render_view', 'scene_latitude', 'overscan_geometry',
+  'open', 'open_pair', 'update_pair', 'redecode', 'close', 'set_params', 'get_params', 'solve', 'render', 'render_view', 'render_style_preview', 'scene_latitude', 'overscan_geometry',
   'render_source', 'preview_stock_lut', 'progress', 'export_image', 'export_frame', 'export_cineon', 'render_proof', 'export_cube', 'export_di',
+  'copy_original', 'read_recipe', 'write_recipe', 'auto_raw', 'camera_exposure_reference',
 ];
 
 class HostError extends Error {
@@ -165,9 +170,10 @@ class HostError extends Error {
 }
 
 export class MockHost {
+  private recipes = new Map<string, Record<string, unknown>>();
   private sessions = new Map<string, Session>();
   private next = 1;
-  private opts: Required<Omit<MockOptions, 'missing'>> & { missing?: (p: string) => boolean };
+  private opts: Required<Omit<MockOptions, 'missing' | 'cameraExposureReference'>> & Pick<MockOptions, 'missing' | 'cameraExposureReference'>;
 
   constructor(opts: MockOptions = {}) {
     this.opts = {
@@ -177,6 +183,7 @@ export class MockHost {
       nativeHeight: opts.nativeHeight ?? 2000,
       renderDelayMs: opts.renderDelayMs ?? 0,
       missing: opts.missing,
+      cameraExposureReference: opts.cameraExposureReference,
     };
   }
 
@@ -214,7 +221,10 @@ export class MockHost {
         gpu: 'Mock GPU (no engine)',
         gpu_available: true,
         render_core: 'mock',
+        paper_development: true,
+        upstream_20261122: !this.opts.realisticUnsupported,
         unsupported_features: this.opts.realisticUnsupported ? UNSUPPORTED_ON_PORT : [],
+        experimental_features: this.opts.realisticUnsupported ? [] : ['divere_5219'],
       },
     };
   }
@@ -238,14 +248,14 @@ export class MockHost {
   private checkDecode(path: string, decode: unknown) {
     if (!decode || typeof decode !== 'object') return;
     const d = decode as Record<string, unknown>;
-    for (const k of Object.keys(d)) if (k !== 'raw_mode' && k !== 'white_balance' && !(k === 'lens_correction' && d[k] === false)) throw new HostError('unsupported', `decode.${k} is not supported`);
+    for (const k of Object.keys(d)) if (k !== 'raw_mode' && k !== 'raw_tone' && k !== 'white_balance' && !(k === 'lens_correction' && d[k] === false)) throw new HostError('unsupported', `decode.${k} is not supported`);
     if (d.white_balance && this.kind(path) !== 'raw') throw new HostError('unsupported', 'white balance at decode needs a RAW file');
   }
 
   private decodeKey(decode: unknown): string {
     const d = (decode ?? {}) as Record<string, unknown>;
     const wb = (d.white_balance ?? {}) as Record<string, unknown>;
-    return JSON.stringify([d.raw_mode ?? 'compatible16', wb.mode === 'custom' ? [wb.temperature_k, wb.tint ?? 0] : 'as_shot']);
+    return JSON.stringify([d.raw_mode ?? 'compatible16', wb.mode === 'custom' ? [wb.temperature_k, wb.tint ?? 0] : 'as_shot',...(d.raw_tone?[d.raw_tone]:[])]);
   }
 
   private snapshot(s: Session, params: Record<string, Value>) {
@@ -328,10 +338,11 @@ export class MockHost {
             resources_dir: '(mock)',
             methods: METHODS,
             export_spaces: ['sRGB', 'display-p3', 'prophoto', 'adobe-rgb', 'rec2020'],
+            export_formats: ['tiff16', 'tiff8', 'png', 'png16', 'jpeg', 'webp-lossless'],
             tiff_options: ['lzw', 'preview-page'],
             thumbnail_options: ['embedded-only'],
             source_formats: ['rgba8', 'rgba16'],
-            view_options: this.opts.supportsNoFilm ? ['no_film'] : [],
+            view_options: this.opts.supportsNoFilm ? ['no_film','local_masks','film_strength','hsl_texture','cast_removal','raw_tone','raw_color','raw_auto_curve','instant_paper','instant_framing','instant_output','material_detail','creative_lut'] : ['local_masks','film_strength','hsl_texture','cast_removal','raw_tone','raw_color','raw_auto_curve','instant_paper','instant_framing','instant_output','material_detail','creative_lut'],
             frame_options: this.opts.supportsNoFilm ? ['no-film'] : [],
           },
         };
@@ -435,11 +446,20 @@ export class MockHost {
         const s = this.session(p);
         return {
           result: {
-            solved_params: { c_filter_neutral: 0, m_filter_neutral: 55, y_filter_neutral: 65, ...(!s.pair ? { exposure_compensation_ev: 0 } : {}) },
+            solved_params: { c_filter_neutral: 0, m_filter_neutral: 55, y_filter_neutral: 65, ...(!s.pair ? { exposure_compensation_ev:
+              ({ balanced: .3, center: .1, protect_highlights: -.4, protect_shadows: .6 } as Record<string, number>)[String(s.params.auto_exposure_method)] ?? 0 } : {}) },
             exposure_ev_by_method: { balanced: 0.3, center: 0.1, protect_highlights: -0.4, protect_shadows: 0.6 },
             session: s.id,
           },
         };
+      }
+      case 'camera_exposure_reference': {
+        const s = this.session(p);
+        const source_key = `mock-camera:${s.path}:${s.decodeKey}`;
+        if (s.pair || this.kind(s.path) !== 'raw') return { result: { available: false, source: 'none', source_key, reason: 'Camera preview reference needs a single RAW file.' } };
+        const fixture = this.opts.cameraExposureReference;
+        return { result: fixture ? { ...fixture } : { available: true, source: 'embedded-jpeg', source_key,
+          ev: .75, sample_count: 1024, spread_ev: .04 } };
       }
       case 'render': {
         const s = this.session(p);
@@ -474,10 +494,21 @@ export class MockHost {
           payload,
         };
       }
+      case 'render_style_preview':
       case 'render_view': {
-        const s = this.session(p);
+        const preview = method === 'render_style_preview', parent = this.session(p), edge = Number(p.long_edge);
+        if (preview && (typeof p.long_edge !== 'number' || !Number.isInteger(edge) || edge < 64 || edge > 512 || !p.params || typeof p.params !== 'object' || Array.isArray(p.params)
+          || parent.pair || p.pair || (p.params as Record<string, unknown>).overscan_pair || (p.tier && p.tier !== 'live') || p.proof_long_edge !== undefined || p.path !== undefined || p.source_path !== undefined))
+          throw new HostError('bad_request', 'style preview requires single live params and long_edge within 64..512');
+        const ratio = preview ? Math.min(1, edge / Math.max(parent.width, parent.height)) : 1;
+        const s: Session = preview ? { ...parent, params: { ...parent.params }, viewPrints: new Map(),
+          width: Math.max(1, Math.floor(parent.width * ratio)), height: Math.max(1, Math.floor(parent.height * ratio)), sourceGeometry: undefined } : parent;
         const noFilm = this.noFilm(p, s);
+        const format = String(p.format ?? 'rgba8');
+        if (format !== 'rgba8' && format !== 'rgba16') throw new HostError('bad_request', 'view format must be rgba8 or rgba16');
+        if (preview && format !== 'rgba8') throw new HostError('bad_request', 'style preview format is rgba8');
         if (p.params) this.snapshot(s, p.params as Record<string, Value>);
+        if (preview) s.params.preview_long_edge = 800;
         if (!noFilm && p.source_geometry && JSON.stringify(p.source_geometry) !== JSON.stringify(s.sourceGeometry ?? GEOMETRY_DEFAULT)) {
           s.sourceGeometry = structuredClone(p.source_geometry as Geometry); s.viewPrints.clear();
         }
@@ -495,19 +526,38 @@ export class MockHost {
           if (!noFilm) s.viewPrints.set(tier, print);
         }
         if (this.opts.renderDelayMs) await sleep(tier === 'full' ? this.opts.renderDelayMs * 3 : this.opts.renderDelayMs);
-        const view = mockView(print.data, print.width, print.height, p.adjustments as Adjustments | undefined,
+        const blended = noFilm ? print : this.mixLook(print,s,p,s.sourceGeometry);
+        const view = mockView(blended.data, print.width, print.height, p.adjustments as Adjustments | undefined,
           p.geometry as Geometry | undefined, display, Number(p.long_edge ?? 0));
+        let payload: Uint8Array = view.data;
+        if (format === 'rgba16') {
+          payload = new Uint8Array(view.data.length * 2);
+          const codes = new DataView(payload.buffer);
+          for (let i = 0; i < view.data.length; i++) codes.setUint16(i * 2, view.data[i]! * 257, true);
+        }
         return {
-          result: { image: { ...imageInfo(view.width, view.height), color_space: display === 'display-p3' ? 'Display P3' : 'sRGB', processed: true,
+          result: { image: { ...imageInfo(view.width, view.height), format, row_bytes: view.width * (format === 'rgba16' ? 8 : 4), color_space: display === 'display-p3' ? 'Display P3' : 'sRGB', processed: true,
             source_width: outputSize(noFilm ? GEOMETRY_DEFAULT : s.sourceGeometry ?? GEOMETRY_DEFAULT, s).width,
             source_height: outputSize(noFilm ? GEOMETRY_DEFAULT : s.sourceGeometry ?? GEOMETRY_DEFAULT, s).height },
-            tier, print_cached: cached, generation: p.generation, pair_info: s.pairInfo, timings_ms: { mock_view: 5 } },
-          payload: view.data,
+            tier, print_cached: cached, generation: p.generation, pair_info: s.pairInfo, ...(preview ? { style_preview: true } : {}), timings_ms: { mock_view: 5 } },
+          payload,
         };
       }
       case 'render_proof': {
         // Synthetic protocol fixture only; not a colour or gamut-stat oracle.
-        const s = this.session(p);
+        // Like the native export/proof boundary, source_path can produce a
+        // private frame without touching a live editor session.
+        const path = String(p.source_path ?? '');
+        if (!p.session && (!path || this.opts.missing?.(path))) throw new HostError('not_found', 'no proof source');
+        if (!p.session) this.checkDecode(path, p.decode);
+        const pair = p.pair ? decodePair(p.pair) : null;
+        const description = pair ? this.pairDescription(pair) : null;
+        const s: Session = p.session ? this.session(p) : {
+          id: 'private-proof', path, ...(description?.layout.size ?? this.dims(path)),
+          params: Object.fromEntries(FIELDS.map((f) => [f.name, defaultFor(f)])),
+          seed: hash(path), decodeKey: this.decodeKey(p.decode), viewPrints: new Map(),
+          ...(pair ? { pair, pairInfo: description?.info } : {}),
+        };
         const cineon = p.format === 'di';
         const noFilm = this.noFilm(p, s, cineon);
         if (p.params) this.snapshot(s, p.params as Record<string, Value>);
@@ -517,12 +567,13 @@ export class MockHost {
         if (!['srgb', 'display-p3'].includes(display)) throw new HostError('bad_request', 'invalid proof display');
         const source = mockView(paint(s.width, s.height, s.seed, noFilm ? null : s.params), s.width, s.height,
           undefined, noFilm ? GEOMETRY_DEFAULT : p.source_geometry as Geometry | undefined, 'srgb', 0);
-        const file = mockView(source.data, source.width, source.height,
+        const blended = noFilm || cineon ? source : this.mixLook(source,s,p,p.source_geometry as Geometry | undefined);
+        const file = mockView(blended.data, source.width, source.height,
           cineon ? undefined : p.adjustments as Adjustments | undefined, p.geometry as Geometry | undefined, 'srgb', cineon ? 0 : Number(p.long_edge ?? 0));
         const view = mockView(file.data, file.width, file.height, undefined, GEOMETRY_DEFAULT, display, edge);
         return { result: { image: { ...imageInfo(view.width, view.height), color_space: display },
           generation: p.generation, file_width: file.width, file_height: file.height,
-          color_space: cineon ? 'ProPhoto RGB' : p.color_space, bit_depth: cineon || p.format === 'tiff16' ? 16 : 8,
+          color_space: cineon ? 'ProPhoto RGB' : p.color_space, bit_depth: cineon || p.format === 'tiff16' || p.format === 'png16' ? 16 : 8,
           ...(cineon ? { encoding: 'cineon' } : {}),
           compression_simulated: false, print_cached: false,
           stats: { pixels: file.width * file.height, moved_fraction: 0, clipped_fraction: 0, outside_fraction: 0 },
@@ -579,7 +630,7 @@ export class MockHost {
         const sourcePath = s?.path ?? String(p.source_path ?? '');
         if (!sourcePath || !p.path) throw new HostError('bad_request', 'export needs source_path or session and path');
         if (this.opts.missing?.(sourcePath)) throw new HostError('not_found', `${sourcePath}: no such file`);
-        if (!['jpeg', 'png', 'tiff8', 'tiff16'].includes(String(p.format ?? 'tiff16'))) throw new HostError('bad_request', 'unsupported export format');
+        if (!['jpeg', 'png', 'png16', 'webp-lossless', 'tiff8', 'tiff16'].includes(String(p.format ?? 'tiff16'))) throw new HostError('bad_request', 'unsupported export format');
         this.checkDecode(sourcePath, p.decode);
         const editor = s && (p.decode === undefined || this.decodeKey(p.decode) === s.decodeKey) ? s : null;
         if (p.params) {
@@ -597,6 +648,22 @@ export class MockHost {
           ...(method === 'export_cineon' ? { encoding: 'cineon', primaries: 'ProPhoto RGB', view_luts: [] } : {}),
           timings_ms: { print: 0, post: 0, readback: 0, encode_write: 0, total: 0 }, mock: true } };
       }
+      case 'auto_raw':
+        this.session(p);
+        return {result:p.mode==='curve'?{curve:{points:[[0,0],[.15,.2],[.35,.42],[.5,.57],[.7,.75],[.9,.92],[1,1]]},samples:4096,analysis_source:'cached_raw_samples',mock:true}:p.mode==='white_balance'?{temperature_k:5100,tint:4,samples:4096,mock:true}:{raw_tone:{exposure:.35,contrast:0,highlights:-20,shadows:12,whites:0,blacks:0},samples:4096,mock:true}};
+      case 'read_recipe': {
+        const recipe = this.recipes.get(String(p.path));
+        if (!recipe) throw new HostError('not_found', 'Mock recipe does not exist');
+        return { result: structuredClone(recipe) };
+      }
+      case 'write_recipe':
+      case 'copy_original': {
+        if (!p.recipe || typeof p.recipe !== 'object' || !p.path) throw new HostError('bad_request', 'recipe and path are required');
+        const path = String(p.path), recipePath = method === 'copy_original' ? `${path}.spektra-recipe.json` : path;
+        if (this.recipes.has(recipePath)) throw new HostError('io_error', 'destination exists');
+        this.recipes.set(recipePath, { type: 'SpektraRecipe', version: 1, sidecar: structuredClone(p.recipe) });
+        return { result: { path, recipe_path: recipePath, ...this.dims(String(p.source_path ?? path)), mock: true } };
+      }
       case 'export_cube':
       case 'export_di':
         return { result: { path: String(p.path), mock: true } };
@@ -605,6 +672,14 @@ export class MockHost {
     }
   }
 
+  private mixLook(print: {data:Uint8Array;width:number;height:number},s:Session,p:Record<string,unknown>,geometry?:Geometry) {
+    const amount=p.film_strength===undefined?1:Number(p.film_strength);
+    if(typeof p.film_strength!=='undefined'&&(typeof p.film_strength!=='number'||!Number.isFinite(amount)||amount<0||amount>1))throw new HostError('bad_request','invalid film strength');
+    if(amount===1)return print;
+    const raw=mockView(paint(s.width,s.height,s.seed,null),s.width,s.height,undefined,geometry??GEOMETRY_DEFAULT,'srgb',Math.max(print.width,print.height));
+    const data=print.data.slice();for(let i=0;i<data.length;i++)if(i%4!==3)data[i]=Math.round(data[i]!*amount+raw.data[i]!*(1-amount));
+    return {...print,data};
+  }
   private validate(delta: Record<string, unknown>) {
     for (const [k, v] of Object.entries(delta)) {
       const f = FIELDS.find((x) => x.name === k);

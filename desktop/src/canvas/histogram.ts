@@ -57,13 +57,13 @@ function path(bins: Uint32Array, peak: number, w: number, h: number): string {
   return d + ` L${w} ${h} Z`;
 }
 
-export function HistogramOverlay({ h, width = 150, height = 44 }: { h: Histogram; width?: number; height?: number }) {
+export function HistogramOverlay({ h, width = 150, height = 44, testId = 'histogram' }: { h: Histogram; width?: number; height?: number; testId?: string }) {
   // The 99.5th percentile bin as the ceiling, so one spike does not flatten the rest.
   const all = [...h.r, ...h.g, ...h.b].sort((a, b) => a - b);
   const peak = Math.max(1, all[Math.floor(all.length * 0.995)] ?? 1);
   return createElement(
     'svg',
-    { className: 'histogram', width, height, viewBox: `0 0 ${width} ${height}`, 'data-testid': 'histogram' },
+    { className: 'histogram', width, height, viewBox: `0 0 ${width} ${height}`, 'data-testid': testId },
     createElement('path', { d: path(h.y, peak, width, height), fill: 'var(--hist-y)', fillOpacity: 0.25 }),
     createElement('path', { d: path(h.r, peak, width, height), fill: 'none', stroke: 'var(--hist-r)', strokeWidth: 1 }),
     createElement('path', { d: path(h.g, peak, width, height), fill: 'none', stroke: 'var(--hist-g)', strokeWidth: 1 }),

@@ -36,6 +36,45 @@ beforeEach(async () => {
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('processed preview scheduling', () => {
+  it('shows completed previews throughout a continuous scrub and converges on release',async()=>{
+    let first!:(reply:RenderReply)=>void,second!:(reply:RenderReply)=>void;
+    fake.renderView.mockImplementationOnce(()=>new Promise(resolve=>{first=resolve;}))
+      .mockImplementationOnce(()=>new Promise(resolve=>{second=resolve;}));
+    const end=session.beginParameterInteraction();
+    const pending=session.requestPrint();await vi.advanceTimersByTimeAsync(0);
+    session.setAdjustments(a=>({...a,exposure:1}));
+    first(frame(80));await vi.advanceTimersByTimeAsync(0);
+    expect(fake.frames.print?.data[0]).toBe(80);
+    session.setAdjustments(a=>({...a,exposure:2}));
+    end();second(frame(90));await pending;await vi.advanceTimersByTimeAsync(0);
+    expect(fake.frames.print?.data[0]).toBe(200);
+    expect(fake.renderView.mock.calls.at(-1)?.[2]).toMatchObject({adjustments:{exposure:2}});
+  });
+  it('uses a bounded CPU interaction tier and restores the saved preview size on release',async()=>{
+    session.sessionStore.setState({hello:{methods:['render_view'],capabilities:{backend:{working_precision:'float64'}}}as unknown as HelloResult});
+    await session.requestPrint();fake.setParams.mockClear();fake.renderView.mockClear();
+    const saved=structuredClone(session.sessionStore.getState().sidecar);
+    const end=session.beginParameterInteraction();await session.requestPrint();
+    expect(fake.setParams).toHaveBeenCalledWith('s1',expect.objectContaining({preview_long_edge:800}));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fake.renderView.mock.calls.some(c=>c[1]==='full')).toBe(false);
+    end();await vi.advanceTimersByTimeAsync(0);
+    expect(fake.setParams).toHaveBeenLastCalledWith('s1',expect.objectContaining({preview_long_edge:2560}));
+    expect(session.sessionStore.getState().sidecar).toEqual(saved);
+  });
+  it('commits an instant window and optional crop reset in one undo step without decoding RAW',async()=>{
+    const sc=structuredClone(newSidecar());sc.params.filmStock='research_instax_mini';sc.params.scanFilm=true;
+    sc.geometry={...sc.geometry,crop:{x:.2,y:.1,width:.6,height:.7}};
+    session.sessionStore.setState({sidecar:sc,hello:{methods:['render_view'],view_options:['instant_paper','instant_framing']} as HelloResult});
+    const previous=structuredClone(sc),start=session.sessionStore.getState().undo.length;
+    expect(session.applyInstantComposition('mini',{x:.3,y:.6,zoom:2,turns:1,flipH:true},{...sc.geometry,crop:{x:0,y:0,width:1,height:1}})).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.sessionStore.getState().undo).toHaveLength(start+1);expect(fake.open).not.toHaveBeenCalled();
+    expect(session.sessionStore.getState().sidecar.adjustments.instantFraming?.mini).toMatchObject({x:.3,zoom:2,turns:1,flipH:true});
+    session.undo();await vi.advanceTimersByTimeAsync(0);
+    expect(session.sessionStore.getState().sidecar.geometry).toEqual(previous.geometry);
+    expect(session.sessionStore.getState().sidecar.adjustments).toEqual(previous.adjustments);
+  });
   it('a grade edit requests a cached view without resending film parameters', async () => {
     await session.requestPrint();
     fake.setParams.mockClear();
@@ -114,6 +153,8 @@ describe('processed preview scheduling', () => {
     fake.setParams.mockClear();
     session.setView({ fit: false, zoom: 1 });
     await vi.advanceTimersByTimeAsync(0);
+    expect(fake.renderView).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(220);
     expect(fake.renderView).toHaveBeenCalledOnce();
     expect(fake.renderView.mock.calls[0]![2]).toMatchObject({ long_edge: 0 });
     expect(fake.setParams).not.toHaveBeenCalled();

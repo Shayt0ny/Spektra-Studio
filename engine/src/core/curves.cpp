@@ -180,6 +180,14 @@ bool print_curves_morph(const Vec& log_exposure, const DensityCurvesModel& model
         return true;
     }
 
+    // The fitted chemistry maps exactly three speed layers per colour. Do
+    // not index an unsupported future model as if it were a bundled paper.
+    if(nc!=3||nl!=3||model.model_type!="cdfs"||model.centers.size()!=nc*nl||
+       model.amplitudes.size()!=nc*nl||model.sigmas.size()!=nc*nl){
+        error="paper chemistry requires a three-channel, three-layer cdfs model";
+        return false;
+    }
+
     const double gammas[6] = {morph.gamma_factor, morph.gamma_factor_fast, morph.gamma_factor_slow,
                               morph.gamma_factor_red, morph.gamma_factor_green, morph.gamma_factor_blue};
     for (double g : gammas)

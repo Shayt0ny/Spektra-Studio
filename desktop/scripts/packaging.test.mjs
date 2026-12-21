@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -20,6 +21,9 @@ test('separate invocations stage independent hosts/configs and leave existing ru
     .map((path) => put(join(desktop, path), 'running'));
   const hostDir = join(desktop, 'host source');
   put(join(hostDir, 'spektralab-host.exe'), 'host one'); put(join(hostDir, 'engine/data.bin'), 'data one');
+  const hashes={};for(const name of ['vulkan_lvp.dll','zlib1.dll','libzstd.dll']){put(join(hostDir,'cpu',name),'cpu fixture');hashes[name]=createHash('sha256').update('cpu fixture').digest('hex');}
+  put(join(hostDir,'cpu/manifest.json'),JSON.stringify({files:hashes}));
+  for(const name of ['Mesa-CPU-NOTICE.txt','Mesa-source-notices.txt','LLVM-CPU-LICENSE.txt','zlib-LICENSE.txt','zstd-LICENSE.txt'])put(join(hostDir,'cpu/licenses',name),'licence fixture');
   const target = { hostDir, exe: 'spektralab-host.exe', triple: 'x86_64-pc-windows-msvc' };
   const a = packageWorkspace(desktop, 'windows'); stageHost(a, target);
   put(join(hostDir, 'spektralab-host.exe'), 'host two');
@@ -33,6 +37,10 @@ test('separate invocations stage independent hosts/configs and leave existing ru
     assert.equal(config.bundle.resources[join(a.staging, name).replaceAll('\\', '/')], name === 'agents' ? name : `host/${name}`);
   }
   for (const path of sentinels) assert.equal(readFileSync(path, 'utf8'), 'running');
+  assert.equal(existsSync(join(a.staging,'cpu')),false);
+  // A native CPU package works without any software Vulkan runtime.
+  const native=join(desktop,'native host');put(join(native,'spektralab-host.exe'),'native');put(join(native,'engine/data.bin'),'data');
+  assert.doesNotThrow(()=>stageHost(packageWorkspace(desktop,'windows'),{...target,hostDir:native}));
 });
 
 test('same-version packages remain separate and a failed build leaves prior output untouched', () => {

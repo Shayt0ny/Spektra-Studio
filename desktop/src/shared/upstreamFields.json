@@ -1,0 +1,454 @@
+[
+  {
+    "default": false,
+    "layer": "print",
+    "live": false,
+    "name": "minilab_active",
+    "path": "io.minilab_active",
+    "type": "bool"
+  },
+  {
+    "default": false,
+    "layer": "print",
+    "live": false,
+    "name": "negative_hue_active",
+    "path": "io.negative_hue_active",
+    "type": "bool"
+  },
+  {
+    "default": "",
+    "layer": "shoot",
+    "live": false,
+    "name": "scene_curve",
+    "path": "camera.scene_curve",
+    "type": "str"
+  },
+  {
+    "default": 0,
+    "layer": "shoot",
+    "live": false,
+    "name": "scan_hdr_headroom",
+    "path": "io.scan_hdr_headroom",
+    "range": [
+      0,
+      16
+    ],
+    "type": "float"
+  },
+  {
+    "default": false,
+    "layer": "shoot",
+    "live": false,
+    "name": "scan_hdr_stretch",
+    "path": "io.scan_hdr_stretch",
+    "type": "bool"
+  },
+  {
+    "default": 1,
+    "layer": "print",
+    "live": false,
+    "name": "scan_hdr_output_scale",
+    "path": "io.scan_hdr_output_scale",
+    "range": [
+      0.0625,
+      1
+    ],
+    "type": "float"
+  },
+  {
+    "default": 0,
+    "layer": "shoot",
+    "live": false,
+    "name": "grain_seed",
+    "path": "settings.film_seed",
+    "range": [
+      0,
+      2147483647
+    ],
+    "type": "int"
+  },
+  {
+    "default": false,
+    "layer": "shoot",
+    "live": false,
+    "name": "diffusion_filter_active",
+    "path": "camera.diffusion_filter.active",
+    "type": "bool"
+  },
+  {
+    "default": "black_pro_mist",
+    "layer": "shoot",
+    "live": false,
+    "name": "diffusion_filter_family",
+    "path": "camera.diffusion_filter.filter_family",
+    "type": "str"
+  },
+  {
+    "default": 0.5,
+    "layer": "shoot",
+    "live": false,
+    "name": "diffusion_filter_strength",
+    "path": "camera.diffusion_filter.strength",
+    "range": [
+      0,
+      2
+    ],
+    "type": "float"
+  },
+  {
+    "default": 1,
+    "layer": "shoot",
+    "live": false,
+    "name": "diffusion_filter_spatial_scale",
+    "path": "camera.diffusion_filter.spatial_scale",
+    "range": [
+      0.25,
+      4
+    ],
+    "type": "float"
+  },
+  {
+    "default": 0,
+    "layer": "shoot",
+    "live": false,
+    "name": "diffusion_filter_halo_warmth",
+    "path": "camera.diffusion_filter.halo_warmth",
+    "range": [
+      -1.5,
+      1.5
+    ],
+    "type": "float"
+  },
+  {
+    "default": 1,
+    "layer": "shoot",
+    "live": false,
+    "name": "diffusion_filter_core_intensity",
+    "path": "camera.diffusion_filter.core_intensity",
+    "range": [
+      0,
+      4
+    ],
+    "type": "float"
+  },
+  {
+    "default": 1,
+    "layer": "shoot",
+    "live": false,
+    "name": "diffusion_filter_core_size",
+    "path": "camera.diffusion_filter.core_size",
+    "range": [
+      0.25,
+      4
+    ],
+    "type": "float"
+  },
+  {
+    "default": 1,
+    "layer": "shoot",
+    "live": false,
+    "name": "diffusion_filter_halo_intensity",
+    "path": "camera.diffusion_filter.halo_intensity",
+    "range": [
+      0,
+      4
+    ],
+    "type": "float"
+  },
+  {
+    "default": 1,
+    "layer": "shoot",
+    "live": false,
+    "name": "diffusion_filter_halo_size",
+    "path": "camera.diffusion_filter.halo_size",
+    "range": [
+      0.25,
+      4
+    ],
+    "type": "float"
+  },
+  {
+    "default": 1,
+    "layer": "shoot",
+    "live": false,
+    "name": "diffusion_filter_bloom_intensity",
+    "path": "camera.diffusion_filter.bloom_intensity",
+    "range": [
+      0,
+      4
+    ],
+    "type": "float"
+  },
+  {
+    "default": 1,
+    "layer": "shoot",
+    "live": false,
+    "name": "diffusion_filter_bloom_size",
+    "path": "camera.diffusion_filter.bloom_size",
+    "range": [
+      0.25,
+      4
+    ],
+    "type": "float"
+  },
+  {
+    "default": false,
+    "layer": "shoot",
+    "live": false,
+    "name": "lens_aberrations_active",
+    "path": "camera.lens_aberrations.active",
+    "type": "bool"
+  },
+  {
+    "default": 0,
+    "layer": "shoot",
+    "live": false,
+    "name": "lens_field_curvature_um",
+    "path": "camera.lens_aberrations.field_curvature_um",
+    "range": [
+      0,
+      120
+    ],
+    "type": "float"
+  },
+  {
+    "default": 0,
+    "layer": "shoot",
+    "live": false,
+    "name": "lens_astigmatism_um",
+    "path": "camera.lens_aberrations.astigmatism_um",
+    "range": [
+      -120,
+      120
+    ],
+    "type": "float"
+  },
+  {
+    "default": 2,
+    "layer": "shoot",
+    "live": false,
+    "name": "lens_field_exponent",
+    "path": "camera.lens_aberrations.field_exponent",
+    "range": [
+      1,
+      4
+    ],
+    "type": "float"
+  },
+  {
+    "default": 0,
+    "layer": "shoot",
+    "live": false,
+    "name": "lens_sharp_radius",
+    "path": "camera.lens_aberrations.sharp_radius",
+    "range": [
+      0,
+      0.8
+    ],
+    "type": "float"
+  },
+  {
+    "default": 0,
+    "layer": "shoot",
+    "live": false,
+    "name": "lens_coma_um",
+    "path": "camera.lens_aberrations.coma_um",
+    "range": [
+      -150,
+      150
+    ],
+    "type": "float"
+  },
+  {
+    "default": 0,
+    "layer": "shoot",
+    "live": false,
+    "name": "lens_spherical_amount",
+    "path": "camera.lens_aberrations.spherical_amount",
+    "range": [
+      0,
+      0.6
+    ],
+    "type": "float"
+  },
+  {
+    "default": 60,
+    "layer": "shoot",
+    "live": false,
+    "name": "lens_spherical_um",
+    "path": "camera.lens_aberrations.spherical_um",
+    "range": [
+      10,
+      400
+    ],
+    "type": "float"
+  },
+  {
+    "default": 0,
+    "layer": "shoot",
+    "live": false,
+    "name": "lens_lateral_ca_r",
+    "path": "camera.lens_aberrations.lateral_ca_r",
+    "range": [
+      -3,
+      3
+    ],
+    "type": "float"
+  },
+  {
+    "default": 0,
+    "layer": "shoot",
+    "live": false,
+    "name": "lens_lateral_ca_b",
+    "path": "camera.lens_aberrations.lateral_ca_b",
+    "range": [
+      -3,
+      3
+    ],
+    "type": "float"
+  },
+  {
+    "default": 0,
+    "layer": "shoot",
+    "live": false,
+    "name": "lens_loca_um",
+    "path": "camera.lens_aberrations.loca_um",
+    "range": [
+      0,
+      30
+    ],
+    "type": "float"
+  },
+  {
+    "default": "purple",
+    "layer": "shoot",
+    "live": false,
+    "name": "lens_loca_sign",
+    "path": "camera.lens_aberrations.loca_sign",
+    "type": "str"
+  },
+  {
+    "default": 1,
+    "layer": "shoot",
+    "live": false,
+    "name": "lens_loca_highlight_gate",
+    "path": "camera.lens_aberrations.loca_highlight_gate",
+    "range": [
+      0,
+      1
+    ],
+    "type": "float"
+  },
+  {
+    "default": "off",
+    "layer": "shoot",
+    "live": false,
+    "name": "leak_kind",
+    "path": "film_render.leak.kind",
+    "type": "str"
+  },
+  {
+    "default": 1,
+    "layer": "shoot",
+    "live": false,
+    "name": "leak_amount",
+    "path": "film_render.leak.amount",
+    "range": [
+      0,
+      4
+    ],
+    "type": "float"
+  },
+  {
+    "default": 1,
+    "layer": "shoot",
+    "live": false,
+    "name": "leak_rate",
+    "path": "film_render.leak.rate",
+    "range": [
+      0,
+      1
+    ],
+    "type": "float"
+  },
+  {
+    "default": -1,
+    "layer": "shoot",
+    "live": false,
+    "name": "leak_front",
+    "path": "film_render.leak.front",
+    "range": [
+      -1,
+      1
+    ],
+    "type": "float"
+  },
+  {
+    "default": "gap",
+    "layer": "shoot",
+    "live": false,
+    "name": "date_imprint_data_placement",
+    "path": "film_render.date_imprint.data_placement",
+    "type": "str"
+  },
+  {
+    "default": "",
+    "layer": "shoot",
+    "live": false,
+    "name": "date_imprint_data_leader",
+    "path": "film_render.date_imprint.data_leader",
+    "type": "str"
+  },
+  {
+    "default": "none",
+    "layer": "shoot",
+    "live": false,
+    "name": "overscan_perforation",
+    "path": "film_render.overscan.perforation",
+    "type": "str"
+  },
+  {
+    "default": 0,
+    "layer": "shoot",
+    "live": false,
+    "name": "overscan_falloff",
+    "path": "film_render.overscan.falloff",
+    "range": [
+      0,
+      1.5
+    ],
+    "type": "float"
+  },
+  {
+    "default": "",
+    "layer": "shoot",
+    "live": false,
+    "name": "scene_layers",
+    "path": "camera.scene_layers",
+    "type": "str"
+  },
+  {
+    "default": 0,
+    "layer": "shoot",
+    "live": false,
+    "name": "leak_seed",
+    "path": "film_render.leak.seed",
+    "range": [
+      0,
+      2147483647
+    ],
+    "type": "int"
+  },
+  {
+    "default": 0,
+    "layer": "shoot",
+    "live": false,
+    "name": "leak_edge",
+    "path": "film_render.leak.edge",
+    "range": [
+      0,
+      4
+    ],
+    "type": "float"
+  }
+]

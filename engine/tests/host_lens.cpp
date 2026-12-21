@@ -72,6 +72,17 @@ int main(int argc,char**argv) {
         require(lcp_probe.metadata.lens_correction->applied,"LCP application status");
         for(int o=1;o<=8;++o){auto input=oriented(original,o),expected=oriented(corrected,o);auto probe=p;probe.width=input.width;probe.height=input.height;probe.metadata.orientation=o;
             require(correct_lens(input,probe,error,lcp),error.c_str());for(size_t i=0;i<input.rgb.size();++i)require(std::abs(input.rgb[i]-expected.rgb[i])<2e-5f,"LCP sensor-axis orientation equivariance");}
+        spk::Json zoom_lcp;
+        require(spk::Json::parse(R"({"version":1,"name":"Owned high-normalization calibration.lcp","raw":true,"entries":[{"focal":50,"aperture":4,"distance":1000,"crop":1,"fisheye":false,"base":{"fx":100,"fy":100,"cx":0.5,"cy":0.5,"scale":1,"k":[0,0,-39999260,0,0]},"vignette":{"fx":100,"fy":100,"cx":0.5,"cy":0.5,"scale":1,"k":[0,0,-39999260,0,0]}}]})",zoom_lcp,json_error),"large-coefficient fixture parse");
+        auto zoomed=original;auto zoom_probe=p;
+        require(correct_lens(zoomed,zoom_probe,error,zoom_lcp),"valid normalized coefficients must not be rejected by raw coefficient magnitude");
+        require(zoom_probe.metadata.lens_correction->vignetting,"large-coefficient vignette model applied");
+        for(const auto v:zoomed.rgb)require(std::isfinite(v),"large-coefficient output is finite");
+        spk::Json normalized_lcp;
+        require(spk::Json::parse(R"({"version":1,"name":"Owned equivalent radius models.lcp","raw":true,"entries":[{"focal":50,"aperture":4,"crop":1,"fisheye":false,"base":{"fx":1,"fy":1,"cx":0.5,"cy":0.5,"k":[0,0,0,0,0]},"vignette":{"fx":1,"fy":1,"cx":0.5,"cy":0.5,"k":[-0.2,0,0,0,0]}},{"focal":100,"aperture":4,"crop":1,"fisheye":false,"base":{"fx":10,"fy":10,"cx":0.5,"cy":0.5,"k":[0,0,0,0,0]},"vignette":{"fx":10,"fy":10,"cx":0.5,"cy":0.5,"k":[-20,0,0,0,0]}}]})",normalized_lcp,json_error),"normalization fixture parse");
+        auto endpoint=original,middle=original;auto endpoint_probe=p,middle_probe=p;middle_probe.metadata.focal_mm=75;
+        require(correct_lens(endpoint,endpoint_probe,error,normalized_lcp)&&correct_lens(middle,middle_probe,error,normalized_lcp),"equivalent model correction");
+        for(size_t i=0;i<endpoint.rgb.size();++i)require(std::abs(endpoint.rgb[i]-middle.rgb[i])<2e-6f,"focal interpolation must be invariant to equivalent polynomial normalization");
         lcp.set("raw",spk::Json(false));bad=original;require(!correct_lens(bad,p,error,lcp)&&bad.rgb==original.rgb,"JPEG LCP rejected for RAW");
         std::cout<<"lens matching, EXIF distance, TCA colour transform, float range, 8 orientations and rejection passed\n";
         return 0;

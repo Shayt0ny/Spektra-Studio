@@ -73,6 +73,13 @@ it('window Ctrl shortcuts execute once, text editing stays in fields, and batche
     fire('[', { altKey: true });
     expect(sessionStore.getState().sidecar.geometry.quarterTurns).toBe(turns);
     expect(fire('a', {}, field).preventDefault).not.toHaveBeenCalled();
+    const hostState = sessionStore.getState().hostState;
+    sessionStore.setState({ hostState: { phase: 'choosing', preferred: 'off' } });
+    expect(fire('b').preventDefault).not.toHaveBeenCalled();
+    expect(fire('=', {}).preventDefault).not.toHaveBeenCalled();
+    expect(settingsStore.getState().leftCollapsed).toBe(false);
+    expect(sessionStore.getState().view.zoom).toBe(1);
+    sessionStore.setState({ hostState });
     sessionStore.setState({ batchExporting: true });
     expect(fire('b').preventDefault).not.toHaveBeenCalled();
     expect(settingsStore.getState().leftCollapsed).toBe(false);

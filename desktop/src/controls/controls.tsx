@@ -11,8 +11,12 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react';
 import { clamp } from '@shared/params';
 import { settingsStore, useSettings } from '../state/settings';
-import { beginGesture } from '../state/session';
+import { beginGesture, beginParameterInteraction } from '../state/session';
 import { Disclosure, Ellipsis, Reset } from './icons';
+import { useSectionLayout } from './PanelStack';
+import { tz } from '../i18n';
+import {SectionHelp, SectionHelpProvider} from './HelpBubble';
+export {HelpBubble, HelpNote} from './HelpBubble';
 
 // ------------------------------------------------------------------ Section
 
@@ -27,35 +31,45 @@ export interface SectionProps {
   menu?: { label: string; onSelect: () => void; disabled?: boolean; checked?: boolean; /** A rule above the item. */ divider?: boolean; testId?: string }[];
   /** A feature the host cannot do: shown, greyed, with the reason. */
   unsupported?: string | null;
+  defaultCollapsed?: boolean;
 }
 
-export function Section({ id, title, children, trailing, onReset, resetHelp, resetEnabled = true, menu, unsupported }: SectionProps) {
-  const collapsed = useSettings((s) => !!s.collapsedSections[id]);
+export function Section({ id, title, children, trailing, onReset, resetHelp, resetEnabled = true, menu, unsupported, defaultCollapsed = false }: SectionProps) {
+  const storedCollapsed = useSettings((s) => s.collapsedSections[id] ?? defaultCollapsed);
+  const layout = useSectionLayout(id);
+  const collapsed = !!layout?.forceCollapsed || storedCollapsed;
+  const toggle = () => layout ? layout.toggle(collapsed) : settingsStore.getState().set('collapsedSections', { ...settingsStore.getState().collapsedSections, [id]: !collapsed });
+  const options = [...(menu ?? []).map(m => ({ ...m, disabled: !!unsupported || m.disabled })), ...(layout ? [
+    { label: tz('Move panel up', '上移面板'), onSelect: () => layout.move(-1), disabled: layout.first, divider: !!menu?.length },
+    { label: tz('Move panel down', '下移面板'), onSelect: () => layout.move(1), disabled: layout.last },
+  ] : [])];
   return (
-    <section className={'section' + (unsupported ? ' unsupported' : '')} data-section={id}>
+    <SectionHelpProvider><section className={'section' + (unsupported ? ' unsupported' : '')} data-section={id}>
       <div className="section-header">
-        <button className={'disclosure' + (collapsed ? ' closed' : '')} onClick={() => settingsStore.getState().toggleSection(id)} aria-label={title}>
+        <button className={'disclosure' + (collapsed ? ' closed' : '')} onClick={toggle} aria-label={title} aria-expanded={!collapsed}>
           <Disclosure />
         </button>
-        <span className="title" onDoubleClick={() => settingsStore.getState().toggleSection(id)}>
+        <span className={'title' + (layout ? ' reorder-title' : '')} onDoubleClick={toggle}
+          draggable={!!layout} onDragStart={layout?.startDrag} onDragEnd={layout?.endDrag}>
           {title}
         </span>
         {trailing && <span className="trailing">{trailing}</span>}
+        <SectionHelp title={title} reason={unsupported}/>
         {onReset && (
-          <button className="icon-btn" style={{ width: 18, height: 18 }} title={resetHelp} disabled={!resetEnabled || !!unsupported} onClick={onReset}>
+          <button className="icon-btn" style={{ width: 18, height: 18 }} title={resetHelp} aria-label={resetHelp ?? `${tz('Reset', '重置')} ${title}`} data-testid={`reset-${id}`} disabled={!resetEnabled || !!unsupported} onClick={onReset}>
             <Reset />
           </button>
         )}
-        {menu && menu.length > 0 && (
+        {options.length > 0 && (
           <DropdownMenu.Root>
             <DropdownMenu.Trigger asChild>
-              <button className="icon-btn" style={{ width: 22, height: 18 }} aria-label="More" disabled={!!unsupported}>
+              <button className="icon-btn" style={{ width: 22, height: 18 }} aria-label="More" disabled={!!unsupported && !layout}>
                 <Ellipsis />
               </button>
             </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
               <DropdownMenu.Content className="menu" align="end" sideOffset={4}>
-                {menu.map((m) => (
+                {options.map((m) => (
                   <Fragment key={m.label}>
                     {m.divider && <DropdownMenu.Separator className="menu-sep" />}
                     <DropdownMenu.Item className="menu-item" disabled={m.disabled} onSelect={m.onSelect} data-testid={m.testId}>
@@ -69,13 +83,12 @@ export function Section({ id, title, children, trailing, onReset, resetHelp, res
           </DropdownMenu.Root>
         )}
       </div>
-      {unsupported && !collapsed && <div className="unsupported-note" title={unsupported}>{unsupported}</div>}
       {!collapsed && (
         <div className="section-body" title={unsupported ?? undefined} aria-disabled={!!unsupported}>
           {children}
         </div>
       )}
-    </section>
+    </section></SectionHelpProvider>
   );
 }
 
@@ -107,22 +120,38 @@ export function ScrubSlider(p: ScrubSliderProps) {
   const track = useRef<HTMLDivElement>(null);
   const [text, setText] = useState<string | null>(null);
   const cancelText = useRef(false);
-  const drag = useRef<{ x: number; v: number; w: number } | null>(null);
-  useEffect(() => { if (disabled) setText(null); }, [disabled]);
+  const drag = useRef<{ x: number; v: number; w: number; pointerId: number; latest: number; keepUndo?: () => void; endInteraction:ReturnType<typeof beginParameterInteraction> } | null>(null);
+  const keyboard=useRef<{key:string;keepUndo?:()=>void;endInteraction:ReturnType<typeof beginParameterInteraction>}|null>(null);
+  const finishKeyboard=()=>{const active=keyboard.current;keyboard.current=null;active?.endInteraction();};
+  const pending = useRef<number | null>(null), animation = useRef<number | null>(null);
+  const change = useRef(onChange); change.current = onChange;
+  const cancelPending = () => {
+    if (animation.current !== null) cancelAnimationFrame(animation.current);
+    animation.current = null; pending.current = null;
+  };
+  useEffect(() => {
+    if (disabled) { setText(null); finishKeyboard();drag.current?.endInteraction(); drag.current = null; cancelPending(); }
+  }, [disabled]);
+  useEffect(() => () => {
+    if (animation.current !== null) cancelAnimationFrame(animation.current);
+    finishKeyboard();
+    drag.current?.endInteraction();
+  }, []);
   const [lo, hi] = range;
   const frac = (v: number) => (clamp(v, lo, hi) - lo) / (hi - lo || 1);
 
   const onPointerDown = (e: React.PointerEvent) => {
-    if (disabled || e.button !== 0) return;
+    if (disabled || e.button !== 0 || drag.current) return;
     const el = track.current!;
     el.setPointerCapture(e.pointerId);
     const r = el.getBoundingClientRect();
-    beginGesture();
+    const keepUndo = beginGesture();
     // Click on the track jumps there; then the drag is relative.
     const v = lo + clamp((e.clientX - r.left) / r.width, 0, 1) * (hi - lo);
     const start = e.detail > 1 ? value : v;
-    drag.current = { x: e.clientX, v: start, w: r.width };
-    if (e.detail <= 1) onChange(snapTo(start, e.shiftKey));
+    const latest = snapTo(start, e.shiftKey);
+    drag.current = { x: e.clientX, v: start, w: r.width, pointerId: e.pointerId, latest, keepUndo, endInteraction:beginParameterInteraction() };
+    if (e.detail <= 1) onChange(latest);
   };
   const snapTo = (v: number, shift: boolean) => {
     let out = clamp(v, lo, hi);
@@ -131,14 +160,37 @@ export function ScrubSlider(p: ScrubSliderProps) {
   };
   const onPointerMove = (e: React.PointerEvent) => {
     const d = drag.current;
-    if (!d) return;
+    if (!d || disabled || e.pointerId !== d.pointerId) return;
+    if(d.endInteraction.isCurrent?.()===false){cancelPending();drag.current=null;d.endInteraction();return;}
     const k = e.altKey ? 0.25 : 1;
     const v = d.v + ((e.clientX - d.x) / d.w) * (hi - lo) * k;
-    onChange(snapTo(v, e.shiftKey));
+    d.latest = pending.current = snapTo(v, e.shiftKey);
+    // Input devices may send many moves between paints. Send only the newest
+    // one to history/save/render scheduling; no approximation of image pixels.
+    if (animation.current === null) animation.current = requestAnimationFrame(() => {
+      animation.current = null;
+      const next = pending.current; pending.current = null;
+      if (drag.current && drag.current.endInteraction.isCurrent?.()!==false && next !== null) { drag.current.keepUndo?.(); change.current(next); }
+    });
   };
-  const onPointerUp = () => {
-    if (drag.current) onCommit?.(value);
+  const finishDrag = (e: React.PointerEvent, usePosition: boolean) => {
+    const d = drag.current;
+    if (!d || e.pointerId !== d.pointerId) return;
+    if(d.endInteraction.isCurrent?.()===false){cancelPending();drag.current=null;d.endInteraction();return;}
+    if (usePosition) {
+      const k = e.altKey ? 0.25 : 1;
+      d.latest = snapTo(d.v + ((e.clientX - d.x) / (d.w || 1)) * (hi - lo) * k, e.shiftKey);
+      pending.current = d.latest;
+    }
+    const next = pending.current;
+    cancelPending();
     drag.current = null;
+    if (!disabled) {
+      d.keepUndo?.();
+      if (next !== null) change.current(next);
+      onCommit?.(d.latest);
+    }
+    d.endInteraction();
   };
 
   const commitText = () => {
@@ -166,8 +218,9 @@ export function ScrubSlider(p: ScrubSliderProps) {
         className="scrub"
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
+        onPointerUp={(e) => finishDrag(e, true)}
+        onPointerCancel={(e) => finishDrag(e, false)}
+        onLostPointerCapture={(e) => finishDrag(e, false)}
         onDoubleClick={() => {
           if (disabled) return;
           beginGesture();
@@ -193,11 +246,12 @@ export function ScrubSlider(p: ScrubSliderProps) {
         disabled={disabled}
         onFocus={(e) => {
           cancelText.current = false;
-          setText(format(value));
+          setText(null);
           e.currentTarget.select();
         }}
         onChange={(e) => setText(e.target.value)}
-        onBlur={commitText}
+        onBlur={()=>{finishKeyboard();commitText();}}
+        onKeyUp={e=>{if(e.key===keyboard.current?.key)finishKeyboard();}}
         onKeyDown={(e) => {
           if (disabled) return;
           if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
@@ -209,7 +263,13 @@ export function ScrubSlider(p: ScrubSliderProps) {
           if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
             e.preventDefault();
             const step = snap ?? (hi - lo) / 100;
-            beginGesture();
+            if(keyboard.current?.endInteraction.isCurrent?.()===false){finishKeyboard();return;}
+            if(!keyboard.current||keyboard.current.key!==e.key){
+              finishKeyboard();
+              const keepUndo=beginGesture();
+              keyboard.current={key:e.key,keepUndo,endInteraction:beginParameterInteraction()};
+            }
+            keyboard.current.keepUndo?.();
             const v = clamp(value + (e.key === 'ArrowUp' ? step : -step), lo, hi);
             onChange(v);
             setText(null); // the owner may clamp to a solved admissible window
@@ -238,6 +298,8 @@ export function ToggleRow(p: { label: string; sublabel?: string; on: boolean; on
       title={p.disabled ? p.reason : undefined}
       onClick={() => !p.disabled && p.onChange(!p.on)}
       role="switch"
+      tabIndex={p.disabled?-1:0}
+      onKeyDown={e=>{if(!p.disabled&&(e.key===' '||e.key==='Enter')){e.preventDefault();p.onChange(!p.on);}}}
       aria-checked={p.on}
       aria-disabled={p.disabled || undefined}
       aria-label={p.label}
@@ -363,11 +425,11 @@ export function NumberField(p: { value: number; decimals: number; onCommit: (v: 
 
 // ----------------------------------------------------------- SegmentedSwitch
 
-export function SegmentedSwitch<T extends string>(p: { options: { value: T; label: string; marked?: boolean; markHelp?: string }[]; value: T; onChange: (v: T) => void }) {
+export function SegmentedSwitch<T extends string>(p: { options: { value: T; label: string; marked?: boolean; markHelp?: string;disabled?:boolean }[]; value: T; onChange: (v: T) => void }) {
   return (
     <div className="segmented" role="tablist">
       {p.options.map((o) => (
-        <button key={o.value} className={o.value === p.value ? 'on' : ''} role="tab" aria-selected={o.value === p.value} onClick={() => p.onChange(o.value)}>
+        <button key={o.value} className={o.value === p.value ? 'on' : ''} role="tab" aria-selected={o.value === p.value} disabled={o.disabled} onClick={() => p.onChange(o.value)}>
           {o.label}
           {o.marked && <span className="mark" title={o.markHelp} />}
         </button>

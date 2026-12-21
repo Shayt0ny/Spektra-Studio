@@ -174,6 +174,12 @@ Poisson draw. Exact repeated-image comparisons disable stochastic effects.
 Default-effect rendering is exercised separately with grain, glare and
 automatic exposure enabled.
 
+`spk_vulkan_spectral` separately checks density-to-light and wavelength
+integration against an independent CPU FP64 calculation using the shipped
+profiles. It includes an analytic regression for weak wavelength contributions
+lost by ordinary FP32 summation. See [spectral precision measurements](../WINDOWS_SPECTRAL_PRECISION.md)
+for scope, before/after results and the external-reference validation still needed.
+
 A FIR boundary repair avoids GLSL signed remainder on negative coordinates.
 The old implementation produced incorrect edge values in both whole frames
 and stripes. Its output is deliberately **not** the current pixel baseline.

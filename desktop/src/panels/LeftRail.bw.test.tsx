@@ -27,7 +27,7 @@ vi.mock('../state/session', async () => {
   };
 });
 vi.mock('../state/settings', () => {
-  const state = { collapsedSections: {}, set: vi.fn(), toggleSection: vi.fn() } as unknown as SettingsStore;
+  const state = { collapsedSections: { printProcess: false }, set: vi.fn(), toggleSection: vi.fn() } as unknown as SettingsStore;
   return { settingsStore: { getState: () => state }, useSettings: <T,>(selector: (s: SettingsStore) => T) => selector(state) };
 });
 vi.mock('../canvas/output', () => ({ useOutput: () => null }));
@@ -58,6 +58,7 @@ beforeEach(() => {
   sessionStore.setState({ sidecar, catalog: new StockCatalog(stockData.stocks),
     gate: featureGate(['digital_intermediate', 'scene_latitude_mapping', 'contrast_mask', 'overscan', 'date_imprint']),
     picked: [], selection: null, pair: null, batchExporting: false, clipboard: null, clipboardGroups: [...CLIPBOARD_GROUPS], nativeSize: null,
+    undo: [], redo: [], editSnapshots: [],
     view: { fit: true, zoom: 1, cx: 0.5, cy: 0.5 }, canvasPx: { width: 1, height: 1 },
   });
 });
@@ -65,6 +66,8 @@ afterEach(async () => {
   if (root) await act(async () => root.unmount());
   div?.remove(); vi.unstubAllGlobals();
 });
+
+describe('retired independent 5219 UI',()=>{it('has no scan experiment even if an old host advertises it',async()=>{const sidecar=structuredClone(newSidecar());sidecar.params.filmStock='kodak_vision3_500t';sessionStore.setState({sidecar,selection:'/synthetic/green.tif',gate:featureGate([],false,true,['divere_5219'])});await mount();expect(div.querySelector('[data-testid=divere-toggle]')).toBeNull();expect(div.textContent).not.toContain('5219 scan experiment');expect(div.textContent).not.toContain('DiVERE density scan');});});
 
 describe('black-and-white picker behavior', () => {
   async function filmMenu() {
@@ -76,7 +79,10 @@ describe('black-and-white picker behavior', () => {
     sessionStore.setState({ selection: '/test/a.ARW', gate: featureGate([], false, true),
       sidecar: { ...sessionStore.getState().sidecar, noFilm: true } });
     await mount();
-    expect(div.querySelector('[data-testid=no-film-state]')?.textContent).toContain('Post-processing and crop');
+    const {openHelp}=await import('../../tests/help');
+    await openHelp(div.querySelector('[data-section=film]')!);
+    expect(div.querySelector('[data-testid=no-film-state]')?.textContent).toContain('Film simulation off');
+    expect(document.querySelector('[data-testid=no-film-help]')?.textContent).toContain('Post-processing and crop');
     const item = await filmMenu();
     expect(item?.textContent).toContain('✓');
     expect(item?.getAttribute('aria-disabled')).not.toBe('true');

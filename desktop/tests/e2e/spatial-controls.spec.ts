@@ -14,6 +14,7 @@ test('spatial controls commit, reset, undo and disable without losing the recipe
   await page.goto('/?open=');
   await expect(page.getByTestId('tier-badge')).toHaveText('full', { timeout: 25000 });
   await page.getByRole('tab', { name: 'Pre-Dev', exact: true }).click();
+  await page.locator('[data-section="printProcess"] .disclosure').click();
   const before = await params(page);
   for (const [id, value, key, expected] of [
     ['camera-lens-blur', '5', 'cameraLensBlurUm', 5], ['grain-blur', '1.2', 'grainBlur', 1.2],
@@ -42,6 +43,7 @@ test('Chinese labels and zero sharpening remain available', async ({ page }) => 
     const w = window as unknown as { __spk: { settingsStore: { getState(): { set(key: string, value: string): void } } } };
     w.__spk.settingsStore.getState().set('language', 'simplifiedChinese');
   });
+  await page.locator('[data-section="printProcess"] .disclosure').click();
   await expect(page.getByTestId('scanner-unsharp-radius')).toContainText('扫描锐化半径');
   await expect(page.getByTestId('enlarger-lens-blur')).toContainText('放大机镜头模糊');
   await enter(page, 'scanner-unsharp-amount', '0');

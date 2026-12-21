@@ -1,46 +1,27 @@
-// gen-icons.mjs — the app icon from the macOS Icon Composer document
-// (`SpektraLab.icon/Assets/*.svg` + icon.json): a white rounded square with
-// the C, M, Y pills and the dark K pill (资源 1, translated 252 pt down).
-// Rendered with rsvg-convert (librsvg2-bin) and composited with ImageMagick,
-// then handed to `tauri icon`, which writes every size Tauri bundles
-// (PNG, .ico for NSIS/Windows, .icns).
-//
-//   node scripts/gen-icons.mjs        (writes src-tauri/icons/*)
-
+// SPDX-License-Identifier: GPL-3.0-or-later
+// One vector master for the Studio UI, browser and desktop application.
+// The installed Tauri CLI runs offline, with no ImageMagick/librsvg dependency.
+// Keep multi-platform staging in build/; copy only desktop files into icons/.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tmpdir } from 'node:os';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const A = resolve(here, '../../modern_UI/Spektrafilm/Spektrafilm/SpektraLab.icon/Assets');
-const work = resolve(tmpdir(), 'spektralab-icon-' + process.pid);
+const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const source = resolve(desktop, 'src/assets/spektra-mark.svg');
+const out = resolve(desktop, 'src-tauri/icons');
+const work = resolve(desktop, '../build/brand-icons');
 mkdirSync(work, { recursive: true });
-const S = 1024;
-const svg = (name, out, w = S) => execFileSync('rsvg-convert', ['-w', String(w), resolve(A, name), '-o', resolve(work, out)]);
-
-// The shape's own art is a mask; draw the plate ourselves at the same radius
-// as macOS's squircle-ish 22.4 % corner, inset 10 % as Big Sur icons are.
-const inset = Math.round(S * 0.1);
-const radius = Math.round((S - 2 * inset) * 0.224);
-execFileSync('convert', [
-  '-size', `${S}x${S}`, 'xc:none',
-  '-fill', 'white', '-draw', `roundrectangle ${inset},${inset} ${S - inset},${S - inset} ${radius},${radius}`,
-  resolve(work, 'plate.png'),
-]);
-svg('4.1 – layer.svg', 'c.png');
-svg('3.4 – layer.svg', 'm.png');
-svg('2.2 – layer.svg', 'y.png');
-// 资源 1 is 842×328 pt, centred in the 1024 canvas and moved 252 pt down.
-svg('资源 1.svg', 'k.png', Math.round(842 * (S / 1024)));
-execFileSync('convert', [
-  resolve(work, 'plate.png'),
-  resolve(work, 'k.png'), '-gravity', 'center', '-geometry', `+0+${Math.round(252 * (S / 1024))}`, '-composite',
-  resolve(work, 'y.png'), '-gravity', 'center', '-geometry', '+0+0', '-composite',
-  resolve(work, 'm.png'), '-composite',
-  resolve(work, 'c.png'), '-composite',
-  resolve(work, 'icon-1024.png'),
-]);
-execFileSync('npx', ['tauri', 'icon', resolve(work, 'icon-1024.png'), '-o', resolve(here, '../src-tauri/icons')], { stdio: 'inherit' });
-rmSync(work, { recursive: true, force: true });
+mkdirSync(out, { recursive: true });
+const stage = mkdtempSync(join(work, 'desktop-'));
+const cli = createRequire(import.meta.url).resolve('@tauri-apps/cli/tauri.js');
+execFileSync(process.execPath, [cli, 'icon', source, '--output', stage], { cwd: desktop, stdio: 'pipe' });
+const files = readdirSync(stage, { withFileTypes: true })
+  .filter(entry => entry.isFile() && /\.(png|ico|icns)$/i.test(entry.name)).map(entry => entry.name).sort();
+for (const required of ['32x32.png', '128x128.png', '128x128@2x.png', 'icon.png', 'icon.ico', 'icon.icns']) {
+  if (!files.includes(required)) throw new Error(`Tauri did not generate ${required}; existing icons retained.`);
+}
+for (const file of files) copyFileSync(join(stage, file), join(out, file));
+console.log(`Studio icons: ${files.length} desktop assets generated from src/assets/spektra-mark.svg`);
+console.log(`Staged originals: ${stage}`);
