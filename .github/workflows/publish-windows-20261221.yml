@@ -1,0 +1,129 @@
+name: Publish Windows build 20261221
+
+on:
+  push:
+    branches:
+      - release/windows-20261221
+    paths:
+      - .github/workflows/publish-windows-20261221.yml
+
+permissions: {}
+
+jobs:
+  release:
+    if: github.repository == 'Shayt0ny/Spektra-Studio' && github.event.before == '581f0700c3c3adf172f77b113c2b6f4cfb6c0769' && github.event.forced == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: Shayt0ny/Spektra-Studio
+      TAG: windows-20261221
+      SOURCE: 581f0700c3c3adf172f77b113c2b6f4cfb6c0769
+    steps:
+      - name: Assemble and verify the prebuilt files without executing them
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "$GH_REPO"
+          test "$GITHUB_REF" = "refs/heads/release/windows-20261221"
+          test "$(gh api "repos/$GH_REPO/git/commits/$SOURCE" --jq '.tree.sha')" = "b8fb3902027c3dc60a3af3bbe6e7424d34abdd67"
+          get_part() {
+            local sha="$1"
+            local attempt
+            for attempt in 1 2 3; do
+              if gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/git/blobs/$sha" > part.tmp && test "$(git hash-object part.tmp)" = "$sha"; then
+                cat part.tmp
+                return 0
+              fi
+              sleep "$((attempt * 2))"
+            done
+            echo "Failed to fetch verified part $sha" >&2
+            return 1
+          }
+          get_part bec85812a5455cbfb5467e336baa07607de6e297 > Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part 9a9187bf3c041985db1a32b814c3205509c58ced >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part 245799d506a316d3fce5f271478046466462465c >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part 532dd68fc10612bdff223a1ce726296f5ff45bb2 >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part c803238d0246c03cfdccef38c3dd663ec24f5fb3 >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part 907cfda9f04f463a2b6150213d0503c11169128c >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part 1cb5578143e0db6d02a53d046e6b173d206f8c38 >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part b3545894eb4aa75660ea3293be8c5da90b222b02 >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part 791f3309d0f820b93a5dd0617ea55ed437b2562a >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part 225272e6f9202134c324ecff6acf86503216ba1e >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part 201237c2bc39b4932e3130ee80ea0093219a98f4 >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part 9a05227ee8727d1149bd096feee59fa421703ccf >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part ce926aa8066729cff0a91af0c5ea0d538df1779d >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part 119dfb0eaa407b1379c34c715875e21ad5900149 >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part c3467a06ea1df838543e2f4c8bb0680a15dc2d54 >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part 504e9f7aa7a766c14c9f999b201c8db77514a8f0 >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part 345d95c8c9158d81e8d12d3fb164c55472d671c9 >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part 5b94c5643f8e2e001d2f267ec759f075837455e8 >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part a76009dc699ce9adc63af5c8c2b0cc17c9a2cdd1 >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part 476fbd3d373640df0fc8f2913ddb7d4ee68504b6 >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part 21501e9e92b92104dfc71aa0b275794d89086e84 >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part 25421f48d1a227e7fc5686397b4c32c0096b4a5f >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part 881af921d4e4fb42d56d93c1af7e4d8d53f7ba8e >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part bc56e4151ff5efec073b929aa12c6eebc31031ee >> Spektra-Studio-1.1.1-20261221-win64.zip
+          get_part 5ec9a52f5fd47ed332eef77ff05049cafd2d2495 > Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part b1580fa87880f0e5486e4ae7276fbb79d0029fa4 >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part e1f9332d7b774b27ac90aaa7a6ac17116988c482 >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part aed882234d75d2a894a10ffe80cc4ef588b8d731 >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part 572d90881bb12d6c1ca0ca2bc32787be04223505 >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part 18a54acbec96b260e34cb40dfe6502983a0b8768 >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part 008acfd755f3232d043a5a627a22ffad392537ed >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part 8d378a8deb9ec4713a3b40a5d3a14f34a3ccbfff >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part 5d1bc7692348bd639c7149c3e174cc03c9264890 >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part 8013a9b759894a7460d49a1c31fda1262f6fbe79 >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part df64c4c1ef85e39a34a2242a35551006b6cb9ee7 >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part 9584395510adba371a3ab527be8de43c71e630ac >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part c45a5c4e237381673da377d295ad946f5d557591 >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part c8e78786a3d0cd4de7c2b3aca0722ee83eaa31d7 >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part ce2ce2ef13faf4527dab0547ef4444b20c67e375 >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part 79d281e8050b20abacffd3befc2cb88ca276416d >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part 885bed87923b5d1d54fcd24a65d9855ef7c6d1e8 >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part 4dc420bb5c6942090e72b07021cd127e4561623f >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part 50eace301eb7ca66f8710c50eca7f4bb3740ad47 >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part f7582b0996b03ee7e3933dd375d65facee0c254b >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part 12ed5cf48406cf0b4b0b852c21e35194ac674b71 >> Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          get_part 87382aff9b80cf245f6937361edf562aea35e7f9 > Spektra-Studio-1.1.1-20261221-win64-SHA256SUMS.txt
+          sha256sum --check --strict <<'CHECKSUMS'
+          5ed1f3ceb15806aeab2a50e3ce21b38e265a188726ad72f4fcce17cdea78e7dc  Spektra-Studio-1.1.1-20261221-win64.zip
+          23dc1bdfe4b04f4e53beb0d0f22ed4a0eb0015ba67a96f3aa7cca3f693407ae1  Spektra-Studio-1.1.1-20261221-win64-Source.zip
+          3f9840b363570795116b8a3727e3938a61da147666e1f611883781e3984150bb  Spektra-Studio-1.1.1-20261221-win64-SHA256SUMS.txt
+          CHECKSUMS
+          sha256sum --check --strict Spektra-Studio-1.1.1-20261221-win64-SHA256SUMS.txt
+      - name: Publish the three verified assets under a new date tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq 'length')" = "0"
+          gh api "repos/$GH_REPO/releases?per_page=100" | jq -e --arg tag "$TAG" 'all(.[]; .tag_name != $tag)' >/dev/null
+          cat > release.md <<'NOTES'
+          **2026 年 12 月 21 日构建 · Windows x64 · 程序版本 1.1.1**
+          
+          下载 **Spektra-Studio-1.1.1-20261221-win64.zip**，完整解压到新文件夹后运行 **Spektra Studio.exe**。请保留同目录中的 DLL、host 和 agents 文件夹。带 Source 的压缩包供开发者使用。
+          
+          ### 这次更新了什么
+          
+          - 精修与沉浸选片共用编辑历史。在画布上按 Tab 切换布局，用 5207、5219 等编号找胶片，直接看当前照片的胶片小样。
+          - 观片台按筛选结果预载照片，双图模式自动跳过固定的参照图。双击可放大检查细节。
+          - Instax mini 与 Polaroid T-600 可分别保存取景和手写内容。滚轮围绕指针缩放，方向键微调，支持撤销和重做。
+          - 部分小米 DNG 现在可以手动调整白平衡。已验证 MI 8 和 M2010J19CG 的公开样本，其他机型与 UltraRAW 仍需更多原片验证。
+          - 软打样与导出共用渲染参数，修复 Portra 400 搭配 Portra Endura 在迷你冲印模式下的深阴影反转。外置预览盘重连后可从设置页恢复缓存。
+          
+          [完整更新说明](https://github.com/Shayt0ny/Spektra-Studio/blob/581f0700c3c3adf172f77b113c2b6f4cfb6c0769/RELEASE_NOTES_1.1.1_20261221_zh-CN.md) · [对应源码](https://github.com/Shayt0ny/Spektra-Studio/tree/581f0700c3c3adf172f77b113c2b6f4cfb6c0769)
+          
+          本次按构建日期标记，保留此前的版本标签。两个 ZIP 的 SHA-256 校验值见附件。
+          NOTES
+          draft=$(gh api -X POST "repos/$GH_REPO/releases" -f tag_name="$TAG" -f target_commitish="$SOURCE" \
+            -f name="Spektra Studio · 2026-12-21 · Windows x64" -F draft=true -F body=@release.md --jq '.id')
+          [[ "$draft" =~ ^[0-9]+$ ]]
+          gh release upload "$TAG" -R "$GH_REPO" Spektra-Studio-1.1.1-20261221-win64.zip Spektra-Studio-1.1.1-20261221-win64-Source.zip Spektra-Studio-1.1.1-20261221-win64-SHA256SUMS.txt
+          gh api "repos/$GH_REPO/releases/$draft" > metadata.json
+          jq -e --arg tag "$TAG" --arg sha "$SOURCE" '.draft and .tag_name == $tag and .target_commitish == $sha and (.assets | length == 3)' metadata.json >/dev/null
+          jq -e 'any(.assets[]; .name == "Spektra-Studio-1.1.1-20261221-win64.zip" and .size == 76252246 and .state == "uploaded" and .digest == "sha256:5ed1f3ceb15806aeab2a50e3ce21b38e265a188726ad72f4fcce17cdea78e7dc")' metadata.json >/dev/null
+          jq -e 'any(.assets[]; .name == "Spektra-Studio-1.1.1-20261221-win64-Source.zip" and .size == 68046308 and .state == "uploaded" and .digest == "sha256:23dc1bdfe4b04f4e53beb0d0f22ed4a0eb0015ba67a96f3aa7cca3f693407ae1")' metadata.json >/dev/null
+          jq -e 'any(.assets[]; .name == "Spektra-Studio-1.1.1-20261221-win64-SHA256SUMS.txt" and .size == 219 and .state == "uploaded" and .digest == "sha256:3f9840b363570795116b8a3727e3938a61da147666e1f611883781e3984150bb")' metadata.json >/dev/null
+          gh api -X PATCH "repos/$GH_REPO/releases/$draft" -F draft=false -f make_latest=false --jq '.html_url'
