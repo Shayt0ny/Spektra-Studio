@@ -44,21 +44,18 @@ inline double illuminant_kelvin(unsigned code) {
 inline bool dng_matrix(const libraw_colordata_t& color, int index,
                        WhiteBalanceCalibration::Matrix& out) {
     const auto& profile = color.dng_color[index];
-    // LibRaw 0.22 copies the tag values from the selected IFD but does not
-    // always copy parsedfields. An absent CameraCalibration is all zero here.
-    bool calibrated = false;
-    for (int r = 0; r < 3; ++r)
-        for (int c = 0; c < 3; ++c)
-            calibrated |= profile.calibration[r][c] != 0;
+    // White-balance multipliers act on the sensor channels BEFORE LibRaw's
+    // camera-calibrated colour transform (rgb_cam already includes
+    // CameraCalibration/AnalogBalance). AsShotNeutral / cam_mul are sensor
+    // channel responses, so folding the production calibration into this
+    // XYZ->camera matrix breaks the neutral round-trip for DNGs with a
+    // non-identity CameraCalibration (e.g. Xiaomi M2102J2SC: Calibration1 =
+    // diag(75/128, 1, 74/128)). Use the raw DNG ColorMatrix here; the
+    // conversion matrix still uses the calibrated tags unchanged.
     WhiteBalanceCalibration::Matrix m{};
     for (int r = 0; r < 3; ++r) {
-        const double balance = color.dng_levels.analogbalance[r];  // defaults to 1
-        if (!(balance > 0) || !std::isfinite(balance)) return false;
         for (int c = 0; c < 3; ++c)
-            for (int k = 0; k < 3; ++k) {
-                const double cc = calibrated ? profile.calibration[r][k] : double(r == k);
-                m[3*r+c] += balance * cc * profile.colormatrix[k][c];
-            }
+            m[3*r+c] = profile.colormatrix[r][c];
     }
     if (!calibration_determinant(m.data())) return false;
     out = m;
