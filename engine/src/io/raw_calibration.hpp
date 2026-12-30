@@ -65,6 +65,77 @@ inline bool dng_matrix(const libraw_colordata_t& color, int index,
     return true;
 }
 
+// Some Xiaomi DNGs report the neutral in reference-camera coordinates.
+// Probe fixed whites, never the user's slider setting or image pixels. The
+// normal DNG mapping must show the blue-gain reversal AND a large excess of
+// both red and blue relative to the shot. Require the proposed mapping to
+// restore the slope and agree with the shot near at least one probe.
+inline void check_xiaomi_white(const libraw_iparams_t& id, const libraw_colordata_t& color,
+                               WhiteBalanceCalibration& cal) {
+    if (id.maker_index != LIBRAW_CAMERAMAKER_Xiaomi || !id.filters ||
+        color.as_shot_wb_applied || color.OriginalRawFileName[0]) return;
+
+    const int d = color.dng_color[0].illuminant == LIBRAW_WBI_D65 ? 0 : 1;
+    const auto& day = color.dng_color[d];
+    const auto& warm = color.dng_color[1-d];
+    if (day.illuminant != LIBRAW_WBI_D65 || warm.illuminant != LIBRAW_WBI_Ill_A) return;
+    const auto& shot = color.dng_levels.asshotneutral;
+    WhiteBalanceCalibration::Matrix reference{};
+    for (int r = 0; r < 3; ++r) {
+        if (color.dng_levels.analogbalance[r] != 1 || !(shot[r] > 0) || !std::isfinite(shot[r])) return;
+        const double scale = day.calibration[r][r];
+        if (r == 1 ? scale != 1 : !(scale >= .50 && scale <= .70)) return;
+        for (int c = 0; c < 3; ++c) {
+            if (color.cam_xyz[r][c] != 0 || warm.calibration[r][c] != float(r == c) ||
+                (r != c && day.calibration[r][c] != 0)) return;
+            reference[3*r+c] = day.colormatrix[r][c];
+        }
+    }
+    if (!calibration_determinant(reference.data())) return;
+
+    auto& daylight = d == 0 ? cal.first : cal.second;
+    const auto& tungsten = d == 0 ? cal.second : cal.first;
+    // Robertson tint zero, XYZ normalized to Y=1 (host/white_balance.cpp).
+    struct White { double kelvin, x, z; };
+    constexpr White probes[] = {
+        {4500, .9926010880, .7587724640}, {5000, .9814619955, .8624969052},
+        {5500, .9752279271, .9586275249}, {6150, .9706501191, 1.0688912882},
+        {6500, .9690723183, 1.1217921547}
+    };
+    struct Gains { double red, blue; };
+    Gains prev{}, prev_fixed{}, start{}, start_fixed{};
+    bool close_to_shot = false;
+    for (const auto& p : probes) {
+        const double w = (1/p.kelvin - 1/6500.) / (1/2850. - 1/6500.);
+        auto gains = [&](auto m, Gains& out) {
+            for (int i = 0; i < 9; ++i) m[i] += w * (tungsten[i] - m[i]);
+            if (!calibration_determinant(m.data())) return false;
+            double response[3];
+            for (int r = 0; r < 3; ++r) {
+                response[r] = (m[3*r]*p.x + m[3*r+1] + m[3*r+2]*p.z) / shot[r];
+                if (!(response[r] > 0) || !std::isfinite(response[r])) return false;
+            }
+            out = {response[1]/response[0], response[1]/response[2]};
+            return true;
+        };
+        Gains normal, fixed;
+        if (!gains(daylight, normal) || !gains(reference, fixed)) return;
+        if (p.kelvin > 4500 && (fixed.red <= prev_fixed.red || fixed.blue >= prev_fixed.blue)) return;
+        if (std::max(std::abs(fixed.red - 1), std::abs(fixed.blue - 1)) < .12) close_to_shot = true;
+        if (p.kelvin >= 5500) {
+            if (normal.red <= 1.10 || normal.blue <= 1.10) return;
+            if (p.kelvin == 5500) {
+                start = normal;
+                start_fixed = fixed;
+            } else if (normal.red <= prev.red || normal.blue <= prev.blue) return;
+        }
+        prev = normal;
+        prev_fixed = fixed;
+    }
+    if (close_to_shot && prev.blue > 1.01 * start.blue && prev_fixed.blue < .96 * start_fixed.blue)
+        daylight = reference;
+}
+
 }  // namespace detail
 
 inline WhiteBalanceCalibration white_balance_calibration(const libraw_iparams_t& id,
@@ -87,6 +158,7 @@ inline WhiteBalanceCalibration white_balance_calibration(const libraw_iparams_t&
     if (k1 && k2 && k1 != k2 && detail::dng_matrix(color, 1, result.second)) {
         result.first_kelvin = k1;
         result.second_kelvin = k2;
+        detail::check_xiaomi_white(id, color, result);
     }
     return result;
 }

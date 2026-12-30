@@ -133,7 +133,7 @@ def tiff_info(path):
     return tags
 
 
-def write_dng_without_preview(path, w=128, h=96):
+def write_dng_without_preview(path, w=128, h=96, *, extra_tags=None, pixels=None):
     """Small valid uncompressed Bayer DNG; only the raw IFD, no preview IFD."""
     tags = {}
     def tag(number, kind, count, value):
@@ -153,6 +153,8 @@ def write_dng_without_preview(path, w=128, h=96):
     tag(50721, 10, 9, b"".join(struct.pack("<ii", 1 if i % 4 == 0 else 0, 1) for i in range(9)))
     tag(50728, 5, 3, struct.pack("<IIIIII", 1, 1, 1, 1, 1, 1))
     short(50778, 21)
+    if extra_tags:
+        tags.update(extra_tags)
     extra_at = 8 + 2 + 12 * len(tags) + 4
     extra = b""; entries = []
     for number, (kind, count, value) in sorted(tags.items()):
@@ -164,7 +166,10 @@ def write_dng_without_preview(path, w=128, h=96):
         entries.append((number, struct.pack("<HHI", number, kind, count) + field))
     pixels_at = extra_at + len(extra)
     entries = [struct.pack("<HHII", 273, 4, 1, pixels_at) if number == 273 else entry for number, entry in entries]
-    pixels = b"".join(struct.pack("<H", 8000 + 32 * x + 16 * y) for y in range(h) for x in range(w))
+    if pixels is None:
+        pixels = b"".join(struct.pack("<H", 8000 + 32 * x + 16 * y) for y in range(h) for x in range(w))
+    if len(pixels) != w * h * 2:
+        raise ValueError("expected one uint16 per Bayer sample")
     with open(path, "wb") as f:
         f.write(b"II*\0" + struct.pack("<IH", 8, len(tags)) + b"".join(entries) + struct.pack("<I", 0) + extra + pixels)
 

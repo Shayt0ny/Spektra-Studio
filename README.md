@@ -7,10 +7,10 @@ Spektra Studio 是由 **shayt0ny** 维护的非官方 Windows 分支，基于
 继承 [Andrea Volpato / spektrafilm](https://github.com/andreavolpato/spektrafilm)
 的光谱胶片与印相模型，并继续完善 Windows 上的兼容性、交互、观片和导出体验。
 
-**2026 年 12 月 21 日构建 · Windows x64 · 程序版本 1.1.1**
+**2026 年 12 月 30 日构建 · Windows x64 · 程序版本 1.1.1**
 
 [下载与发布](https://github.com/Shayt0ny/Spektra-Studio/releases) ·
-[本次更新说明](RELEASE_NOTES_1.1.1_20261221_zh-CN.md) ·
+[本次更新说明](RELEASE_NOTES_1.1.1_20261230_zh-CN.md) ·
 [精修与沉浸选片](WINDOWS_STUDIO_UI_20261221.md) ·
 [上游整合与RAW拖动修复](WINDOWS_UPSTREAM_INTEGRATION_20261111.md) ·
 [CPU／GPU 整合与新增功能](WINDOWS_UNIFIED_RENDERING_20261110.md) ·
@@ -51,6 +51,12 @@ Spektra Studio 是由 **shayt0ny** 维护的非官方 Windows 分支，基于
 例如 **5207 是 Kodak VISION3 250D 的 35mm 编号**；250D＋2383、250D＋2393
 是胶卷与电影印片的不同搭配，不是把某个组合整体叫作“5207”。左栏的折叠快捷
 组合可用于保存这些搭配，切换时保留你的 RAW、曝光和其他编辑。
+
+## 12 月 30 日更新 · 小米 DNG 白平衡
+
+部分小米、Redmi 和 POCO 的 DNG 在手动提高色温时会偏品红。程序现在根据每张
+DNG 的校准矩阵、拍摄白点和增益变化方向自动判断，无需选择机型。
+“拍摄时”的原始增益保持不变。适用条件和验证范围见[更新说明](RELEASE_NOTES_1.1.1_20261230_zh-CN.md)。
 
 ## 1.1.1：RAW 松手处理与相纸显影选项
 
@@ -247,13 +253,13 @@ Windows 采用 **C++／Vulkan 原生显影＋React／Tauri 桌面界面**，通�
 ## 下载、解压与第一次使用
 
 在 [Spektra Studio 发布页](https://github.com/Shayt0ny/Spektra-Studio/releases)
-按构建日期选择 **20261221**。只使用软件时，下载下表第一项即可。
+按构建日期选择 **20261230**。只使用软件时，下载下表第一项即可。
 
 | 文件 | 用途 | 大小 |
 | --- | --- | --- |
-| `Spektra-Studio-1.1.1-20261221-win64.zip` | Windows x64 便携版 | 约 73 MiB |
-| `Spektra-Studio-1.1.1-20261221-win64-Source.zip` | 本版对应源码及依赖来源 | 约 65 MiB |
-| `Spektra-Studio-1.1.1-20261221-win64-SHA256SUMS.txt` | 两个压缩包的校验值 | 文本 |
+| `Spektra-Studio-1.1.1-20261230-win64.zip` | Windows x64 便携版 | 约 73 MiB |
+| `Spektra-Studio-1.1.1-20261230-win64-Source.zip` | 本版对应源码及依赖来源 | 约 65 MiB |
+| `Spektra-Studio-1.1.1-20261230-win64-SHA256SUMS.txt` | 两个压缩包的校验值 | 文本 |
 
 1. 完全退出旧版，将新 ZIP **完整解压到一个新目录**。
 2. 双击 `Spektra Studio.exe`，保留全部 DLL、`host` 和 `agents`。

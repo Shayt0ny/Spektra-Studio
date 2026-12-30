@@ -581,7 +581,36 @@ distance from the Planckian locus in CIE 1960 uv, positive is magenta) — the
 scale Lightroom/ACR use. The host prefers a valid LibRaw `cam_xyz`. When it
 is unavailable for a three-channel DNG, the host uses the embedded
 `AnalogBalance × CameraCalibration × ColorMatrix` for each usable illuminant.
-It interpolates two matrices in reciprocal Kelvin when both temperatures
+
+For mosaiced DNGs identified by LibRaw as Xiaomi, the host checks for a
+specific reversal of daylight WB gains. The check uses no model list. It
+requires empty `cam_xyz`, no pre-applied WB or original RAW filename,
+unity AnalogBalance, positive finite AsShotNeutral, and valid D65 and A
+matrices in either order. CameraCalibration must be identity at A and
+diagonal at D65 with green at unity and red and blue in [0.50, 0.70].
+
+The host compares green-normalized gains relative to AsShotNeutral at
+4500, 5000, 5500, 6150 and 6500 K with zero tint. At the last three
+whites both normal gains must exceed the shot by over 10% and rise
+together, with blue rising over 1% overall. Omitting the D65 calibration
+must restore rising red and falling blue across all five, lower blue by
+over 4% from 5500 to 6500 K and bring both gains within 12% of the shot
+at a common probe. Only then does the WB mapping use the D65 ColorMatrix
+directly. LibRaw retains its original color transform and shot gains.
+
+This heuristic runs per file. Unusual lighting can cause missed or false
+detections. The slider position and image pixels have no part in the
+decision. The following samples supply regression fixtures.
+
+| Profile | D65 red, blue (denominator 128) | Sample or calibration source |
+|---|---|---|
+| Mi 10S (M2102J2SC) | 75, 74 | [PR #9](https://github.com/Shayt0ny/Spektra-Studio/pull/9) and [camera 0 metadata](https://github.com/L1daye/Thyme108-RAW/blob/76725d8ca3e4f6d59dbe6dbed8c50cfa2a72b435/app/src/main/java/app/camprobe/ThymeDngWriter.java#L473-L484) |
+| Mi Note 10 | 73, 74 | [Adobe Community DNG](https://community.adobe.com/questions-675/color-temperature-control-for-dngs-from-xiaomi-mi-note-10-not-working-949712) |
+| MI 9 | 70, 76 | [darktable #16888](https://github.com/darktable-org/darktable/issues/16888) |
+| Redmi K30 Pro | 71, 82 | [nomacs #812](https://github.com/nomacs/nomacs/issues/812) |
+| POCO M3 (M2010J19CG) | 76, 81 | [raw.pixls.us #4233](https://raw.pixls.us/data/Xiaomi/M2010J19CG/IMG_20201224_141323.dng) |
+
+The host interpolates two WB matrices in reciprocal Kelvin when both temperatures
 are known and distinct. Otherwise it uses the first valid matrix.
 The As Shot readout, custom gains and neutral picker share this mapping.
 Without usable calibration the host omits the readout and rejects custom WB.

@@ -87,9 +87,69 @@ static void dng_white_balance() {
     require(calibration().first[0] == 1 && !calibration().second_kelvin, "native mapping takes precedence");
 }
 
+// Keep the positive sample fixed and change a single guard at a time.
+// Otherwise a compliant shot neutral alone could make every guard appear to work.
+static void xiaomi_white_balance() {
+    libraw_iparams_t id{};
+    id.colors = 3;
+    id.filters = 0xb4b4b4b4;
+    id.dng_version = 0x1040000;
+    id.maker_index = LIBRAW_CAMERAMAKER_Xiaomi;
+    auto data = std::make_unique<libraw_colordata_t>();
+    auto& color = *data;
+    auto& day = color.dng_color[0];
+    auto& warm = color.dng_color[1];
+    day.illuminant = LIBRAW_WBI_D65;
+    warm.illuminant = LIBRAW_WBI_Ill_A;
+    const int d65[] = {94,-16,-11,-35,142,18,-2,28,52};
+    const int a[] = {142,-47,0,-47,158,61,-1,14,98};
+    const int scale[] = {75,128,74};
+    const int neutral[] = {540,1024,610};
+    for (int r = 0; r < 3; ++r) {
+        color.dng_levels.analogbalance[r] = 1;
+        color.dng_levels.asshotneutral[r] = neutral[r]/1024.f;
+        day.calibration[r][r] = scale[r]/128.f;
+        warm.calibration[r][r] = 1;
+        for (int c = 0; c < 3; ++c) {
+            day.colormatrix[r][c] = d65[3*r+c]/128.f;
+            warm.colormatrix[r][c] = a[3*r+c]/128.f;
+        }
+    }
+    auto mapping = [&] { return spk::io::white_balance_calibration(id, color); };
+    require(mapping().first[0] == day.colormatrix[0][0], "unnamed Xiaomi camera");
+    auto keep_standard = [&](auto& field, auto value, const char* message) {
+        const auto saved = field;
+        field = value;
+        const auto got = mapping();
+        spk::io::WhiteBalanceCalibration expected;
+        require(spk::io::detail::dng_matrix(color, 0, expected.first) &&
+                spk::io::detail::dng_matrix(color, 1, expected.second), message);
+        require(got.first == expected.first && got.second == expected.second, message);
+        field = saved;
+    };
+    keep_standard(id.maker_index, LIBRAW_CAMERAMAKER_Nikon, "manufacturer");
+    keep_standard(id.filters, 0, "linear DNG");
+    keep_standard(color.OriginalRawFileName[0], 'a', "converted RAW");
+    keep_standard(color.as_shot_wb_applied, 1, "baked white");
+    keep_standard(color.cam_xyz[0][0], 1.f, "partial native matrix");
+    keep_standard(color.dng_levels.asshotneutral[0], 0.f, "missing neutral");
+    keep_standard(color.dng_levels.asshotneutral[0], std::numeric_limits<float>::quiet_NaN(), "invalid neutral");
+    keep_standard(color.dng_levels.asshotneutral[0], 1.5f, "ambiguous light");
+    keep_standard(color.dng_levels.analogbalance[0], 1.01f, "non-unit balance");
+    keep_standard(day.calibration[0][0], .49f, "low red scale");
+    keep_standard(day.calibration[0][0], .71f, "high red scale");
+    keep_standard(day.calibration[1][1], .99f, "green scale");
+    keep_standard(day.illuminant, 20, "different daylight");
+    keep_standard(day.calibration[0][1], .01f, "cross-channel calibration");
+    keep_standard(warm.calibration[1][1], .99f, "warm calibration");
+    keep_standard(warm.illuminant, 23, "different illuminant");
+    keep_standard(warm.colormatrix[2][2], .4f, "no blue reversal");
+}
+
 int main() {
     try {
         dng_white_balance();
+        xiaomi_white_balance();
         spk::io::RawMetadata m;
         m.colour_channels = 3;
         // Non-identity calibration, non-neutral chosen WB. Independently build
